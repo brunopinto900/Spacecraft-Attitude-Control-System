@@ -12,8 +12,8 @@ r_GMO = 20424.2  # Radius of the Geostationary Mars Orbit (GMO) in kilometers (k
 # ------------------------------
 # Display Settings
 # ------------------------------
-PLOT_OFFLINE = False  # Set to True to disable interactive plotting (offline mode)
-ANIM_3D = True  # Set to True to enable 3D animation
+PLOT_OFFLINE = True  # Set to True to disable interactive plotting (offline mode)
+ANIM_3D = False  # Set to True to enable 3D animation
 SHOW_ATTITUDE = False  # Set to True to show the satellite's attitude (orientation)
 
 # ------------------------------
