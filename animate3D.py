@@ -82,8 +82,8 @@ def make_cylinder(center, axis, radius, length, n_points=20):
 # Main animation function
 # ============================================================
 
-def animate(inertialPosLMO_history,
-            inertialPosGMO_history,
+def animate(inertialPosLEO_history,
+            inertialPosGEO_history,
             measured_DCM_history,
             DCM_error_history,
             mode_history,
@@ -98,15 +98,15 @@ def animate(inertialPosLMO_history,
         if mode_history[i] != mode_history[i-1]:
             mode_change_frames.append(i)
 
-    inertialPosLMO_history = np.asarray(inertialPosLMO_history, float)
-    inertialPosGMO_history = np.asarray(inertialPosGMO_history, float)/2
+    inertialPosLEO_history = np.asarray(inertialPosLEO_history, float)
+    inertialPosGEO_history = np.asarray(inertialPosGEO_history, float)/2
     measured_DCM_history   = np.asarray(measured_DCM_history, float)
     mode_history           = np.asarray(mode_history)
-    N = inertialPosLMO_history.shape[0]
+    N = inertialPosLEO_history.shape[0]
 
     sun_dir = np.array([0,1,0])  # +Y direction
 
-    # Mars sphere
+    # Earth sphere
     R = mars_radius * mars_scale
     u = np.linspace(0, 2*np.pi, 40)
     v = np.linspace(0, np.pi, 40)
@@ -127,16 +127,16 @@ def animate(inertialPosLMO_history,
     ax.plot_surface(x_m, y_m, z_m, facecolors=colors, linewidth=0, antialiased=False)
 
     # Orbits
-    ax.plot(*inertialPosLMO_history.T, 'b--', linewidth=1)
-    ax.plot(*inertialPosGMO_history.T, 'g--', linewidth=1)
+    ax.plot(*inertialPosLEO_history.T, 'b--', linewidth=1)
+    ax.plot(*inertialPosGEO_history.T, 'g--', linewidth=1)
 
     # Satellite scales
-    cube_size_LMO = 400 * sat_scale
-    cube_size_GMO = 350 * gmo_scale
+    cube_size_LEO = 400 * sat_scale
+    cube_size_GEO = 350 * gmo_scale
     panel_width  = 1200 * sat_scale
     panel_height = 200  * sat_scale
 
-    # LMO collections
+    # LEO collections
     lmo_cube = Poly3DCollection([], facecolors='blue', edgecolors='k', zorder=20)
     panel1 = Poly3DCollection([], facecolors='cyan', alpha=0.85, edgecolors='k', zorder=10)
     panel2 = Poly3DCollection([], facecolors='cyan', alpha=0.85, edgecolors='k', zorder=10)
@@ -146,7 +146,7 @@ def animate(inertialPosLMO_history,
     ax.add_collection3d(panel2)
     ax.add_collection3d(lmo_antenna)
 
-    # GMO collection
+    # GEO collection
     gmo_cube = Poly3DCollection([], facecolors='green', edgecolors='k', zorder=15)
     ax.add_collection3d(gmo_cube)
 
@@ -161,7 +161,7 @@ def animate(inertialPosLMO_history,
         ax.add_collection3d(line)
     
     # Sun direction
-    sun_dir = np.array([0, -1, 0])  # pointing toward Mars along -Y
+    sun_dir = np.array([0, -1, 0])  # pointing toward Earth along -Y
 
     # Draw 5 fixed sun rays far along +Y
     n_sun_rays = 5
@@ -171,7 +171,7 @@ def animate(inertialPosLMO_history,
         x_offset = (i - 2) * R * 0.3
         z_offset = 0
         start = np.array([x_offset, sun_distance, z_offset])
-        end = start + sun_dir * 0.1 * (sun_distance)  # toward Mars
+        end = start + sun_dir * 0.1 * (sun_distance)  # toward Earth
         line = Line3DCollection([[start, end]], colors='yellow', linewidths=2)
         ax.add_collection3d(line)
         sun_lines.append(line)
@@ -186,22 +186,22 @@ def animate(inertialPosLMO_history,
     # Mode text
     mode_text = ax.text2D(0.05, 0.95, "", transform=ax.transAxes, fontsize=14)
 
-    max_range = np.max(np.linalg.norm(inertialPosLMO_history,axis=1))*2.0
+    max_range = np.max(np.linalg.norm(inertialPosLEO_history,axis=1))*2.0
     ax.set_xlim([-max_range, max_range])
     ax.set_ylim([-max_range, max_range])
     ax.set_zlim([-max_range, max_range])
     ax.set_xlabel("X (km)")
     ax.set_ylabel("Y (km)")
     ax.set_zlabel("Z (km)")
-    ax.set_title("LMO Orbit Animation with Cylindrical Antenna and Sun Rays")
+    ax.set_title("LEO Orbit Animation with Cylindrical Antenna and Sun Rays")
 
     # Precompute antenna in body frame
     # Length and radius of antenna
-    antenna_length = cube_size_LMO * 1.0
-    antenna_radius = cube_size_LMO * 0.08
+    antenna_length = cube_size_LEO * 1.0
+    antenna_radius = cube_size_LEO * 0.08
 
     # Offset along +X axis so antenna sits at satellite top
-    offset = np.array([-1*(cube_size_LMO/2 + antenna_length/2), 0, 0])
+    offset = np.array([-1*(cube_size_LEO/2 + antenna_length/2), 0, 0])
 
     # Create antenna in body frame, centered at the offset
     antenna_faces_b = make_cylinder(offset, np.array([-1,0,0]), radius=antenna_radius, length=antenna_length)
@@ -276,13 +276,13 @@ def animate(inertialPosLMO_history,
         if i % skip != 0:
             return []
 
-        LMO = inertialPosLMO_history[i]
-        GMO = inertialPosGMO_history[i]
+        LEO = inertialPosLEO_history[i]
+        GEO = inertialPosGEO_history[i]
         DCM = measured_DCM_history[i]
 
-        # --- LMO Cube ---
-        cube_vertices, cube_faces = make_cube(np.zeros(3), cube_size_LMO)
-        rv = rotate_points(cube_vertices, DCM) + LMO
+        # --- LEO Cube ---
+        cube_vertices, cube_faces = make_cube(np.zeros(3), cube_size_LEO)
+        rv = rotate_points(cube_vertices, DCM) + LEO
         faces_rot = []
         for face in cube_faces:
             idx = [np.where((cube_vertices==fv).all(axis=1))[0][0] for fv in face]
@@ -290,39 +290,39 @@ def animate(inertialPosLMO_history,
         lmo_cube.set_verts(faces_rot)
 
         # --- Panels ---
-        half_c = cube_size_LMO / 2
+        half_c = cube_size_LEO / 2
         panel_offset = half_c * 1.2
         panel1_center_b = np.array([0, +panel_offset, 0])
         panel2_center_b = np.array([0, -panel_offset, 0])
         panel_normal_b = np.array([0,0,1])
         p1b = make_panel(panel1_center_b, panel_normal_b, panel_width, panel_height)
         p2b = make_panel(panel2_center_b, panel_normal_b, panel_width, panel_height)
-        p1i = rotate_points(np.array(p1b), DCM) + LMO
-        p2i = rotate_points(np.array(p2b), DCM) + LMO
+        p1i = rotate_points(np.array(p1b), DCM) + LEO
+        p2i = rotate_points(np.array(p2b), DCM) + LEO
         panel1.set_verts([p1i])
         panel2.set_verts([p2i])
 
         # --- Cylindrical antenna ---
-        antenna_faces_i  = [rotate_points(np.array(f), DCM) + LMO for f in antenna_faces_b]
+        antenna_faces_i  = [rotate_points(np.array(f), DCM) + LEO for f in antenna_faces_b]
         lmo_antenna.set_verts(antenna_faces_i)
 
-        # --- GMO Cube ---
-        gmo_vertices, gmo_faces = make_cube(GMO, cube_size_GMO)
+        # --- GEO Cube ---
+        gmo_vertices, gmo_faces = make_cube(GEO, cube_size_GEO)
         gmo_cube.set_verts(gmo_faces)
 
         # --- Axes arrows ---
         axis_len = 1200 * sat_scale
-        tip_x = LMO + axis_len*DCM[:,0]
-        tip_y = LMO + axis_len*DCM[:,1]
-        tip_z = LMO + axis_len*DCM[:,2]
+        tip_x = LEO + axis_len*DCM[:,0]
+        tip_y = LEO + axis_len*DCM[:,1]
+        tip_z = LEO + axis_len*DCM[:,2]
 
         for arrow in [body_x, body_y, body_z]:
             arrow.remove()
-        body_x = ax.quiver(*LMO, *(tip_x-LMO), color='red', length=1,
+        body_x = ax.quiver(*LEO, *(tip_x-LEO), color='red', length=1,
                            linewidth=arrow_linewidth, arrow_length_ratio=arrow_ratio)
-        body_y = ax.quiver(*LMO, *(tip_y-LMO), color='green', length=1,
+        body_y = ax.quiver(*LEO, *(tip_y-LEO), color='green', length=1,
                            linewidth=arrow_linewidth, arrow_length_ratio=arrow_ratio)
-        body_z = ax.quiver(*LMO, *(tip_z-LMO), color='blue', length=1,
+        body_z = ax.quiver(*LEO, *(tip_z-LEO), color='blue', length=1,
                            linewidth=arrow_linewidth, arrow_length_ratio=arrow_ratio)
 
         bx_text.set_position((tip_x[0], tip_x[1]))
@@ -339,7 +339,7 @@ def animate(inertialPosLMO_history,
 
         # --- COMMS_MODE blinking ---
         if mode_history[i] == COMMS_MODE:
-            comm_line.set_segments([[LMO, GMO]])
+            comm_line.set_segments([[LEO, GEO]])
         else:
             comm_line.set_segments([])
 

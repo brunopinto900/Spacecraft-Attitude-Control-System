@@ -234,13 +234,13 @@ def angle_between_two_vec(vec1, vec2):
     
     return theta_deg
 
-def getMissionMode(inertialPosLMO, inertialPosGMO, t):
+def getMissionMode(inertialPosLEO, inertialPosGEO, t):
     mode = INIT
     if(t < 1000):
         mode = INIT
-    elif( inertialPosLMO[1] >= 0 and t >= 1000): 
+    elif( inertialPosLEO[1] >= 0 and t >= 1000): 
         mode = SUN_MODE
-    elif( angle_between_two_vec(inertialPosLMO, inertialPosGMO) < ANG_DIFF_FOR_COMMUNICATIONS):
+    elif( angle_between_two_vec(inertialPosLEO, inertialPosGEO) < ANG_DIFF_FOR_COMMUNICATIONS):
         mode = COMMS_MODE
     else:
         mode = NADIR_MODE
@@ -250,7 +250,7 @@ def getMissionMode(inertialPosLMO, inertialPosGMO, t):
 # Coordinate frame transformations
 def Inertial2Hill(t):
     '''
-    Computes the Direct Cosine Matrix from the Hill Frame (LMO) to the inertial frame (N)
+    Computes the Direct Cosine Matrix from the Hill Frame (LEO) to the inertial frame (N)
     ----------
     Arguments:
         t {float} -- time from t_0, in seconds
@@ -258,19 +258,19 @@ def Inertial2Hill(t):
     Returns:
         (3,3) np.array -- Direct Cosine Matrix HN
     '''
-    # Initial conditions for LMO
-    theta_dot_LMO = np.sqrt(mu/r_LMO**3) #rad/sec
-    angles_LMO = np.array([20,30,60])*np.pi/180 #Ω,i,θ(t_0), in radians
-    angles_LMO += np.array([0,0, theta_dot_LMO*t]) #Ω,i,θ(t), in radians
-    angles_LMO = wrap_angle_rad_2pi(angles_LMO) # + np.pi) % (2 * np.pi) - np.pi
+    # Initial conditions for LEO
+    theta_dot_LEO = np.sqrt(mu/r_LEO**3) #rad/sec
+    angles_LEO = np.array([20,35,60])*np.pi/180 #Ω,i,θ(t_0), in radians
+    angles_LEO += np.array([0,0, theta_dot_LEO*t]) #Ω,i,θ(t), in radians
+    angles_LEO = wrap_angle_rad_2pi(angles_LEO) # + np.pi) % (2 * np.pi) - np.pi
     
     #Computing inertial np.arrays
-    r_inertial_LMO, r_dot_inertial_LMO = orbitalElements2Inertial(r_LMO, angles_LMO)
+    r_inertial_LEO, r_dot_inertial_LEO = orbitalElements2Inertial(r_LEO, angles_LEO)
     
     #Computing Hill Frame versors
-    i_r = r_inertial_LMO/np.linalg.norm(r_inertial_LMO)
-    i_h = np.cross(r_inertial_LMO, r_dot_inertial_LMO)/np.linalg.norm(\
-                            np.cross(r_inertial_LMO, r_dot_inertial_LMO))
+    i_r = r_inertial_LEO/np.linalg.norm(r_inertial_LEO)
+    i_h = np.cross(r_inertial_LEO, r_dot_inertial_LEO)/np.linalg.norm(\
+                            np.cross(r_inertial_LEO, r_dot_inertial_LEO))
     i_theta = np.cross(i_h, i_r)
     NH = np.array([i_r, i_theta, i_h])
     HN = NH.T
@@ -357,7 +357,7 @@ def Nadir2Inertial(t):
     Returns:
         (3,3) np.array -- Direct Cosine Matrix RnN
     '''
-    # Defining the versors from Rn in the Hill Frame (LMO) to construct the DCM [HRn]
+    # Defining the versors from Rn in the Hill Frame (LEO) to construct the DCM [HRn]
     r_1 = np.array([-1,0,0])
     r_2 = np.array([0,1,0])
     r_3 = np.array([0,0,-1])
@@ -377,11 +377,11 @@ def computeAngularVelocityNadir(t):
     Returns:
         (3,1) np.array -- Angular velocity w_RnN at time t
     '''
-    # Initial conditions for LMO
-    theta_dot_LMO = np.sqrt(mu/r_LMO**3) #rad/sec   
+    # Initial conditions for LEO
+    theta_dot_LEO = np.sqrt(mu/r_LEO**3) #rad/sec   
     
     # w normally would be, in the H frame:
-    w_HN_H = np.array([0,0,theta_dot_LMO])
+    w_HN_H = np.array([0,0,theta_dot_LEO])
     
     # Now we just compute that in the N frame
     w_HN_N =  Inertial2Hill(t).T @ w_HN_H
@@ -390,7 +390,7 @@ def computeAngularVelocityNadir(t):
 
 def Comms2Inertial(t):
     '''
-    Computes the Direct Cosine Matrix from the GMO-Pointing Reference Frame (Rc) to the inertial frame (N)
+    Computes the Direct Cosine Matrix from the GEO-Pointing Reference Frame (Rc) to the inertial frame (N)
     ----------
     Arguments:
         t {float} -- time from t_0, in seconds
@@ -399,25 +399,25 @@ def Comms2Inertial(t):
         (3,3) np.array -- Direct Cosine Matrix RcN
     '''
 
-    #LMO
-    theta_dot_LMO = np.sqrt(mu/r_LMO**3) #rad/sec
-    angles_LMO = np.array([20,30,60])*np.pi/180 #Ω,i,θ(t_0), in radians
-    angles_LMO[2] = angles_LMO[2] + theta_dot_LMO*t #Ω,i,θ(t), in radians
-    angles_LMO = wrap_angle_rad_2pi(angles_LMO)
-    #angles_LMO = (angles_LMO + np.pi) % (2 * np.pi) - np.pi
+    #LEO
+    theta_dot_LEO = np.sqrt(mu/r_LEO**3) #rad/sec
+    angles_LEO = np.array([20,35,60])*np.pi/180 #Ω,i,θ(t_0), in radians
+    angles_LEO[2] = angles_LEO[2] + theta_dot_LEO*t #Ω,i,θ(t), in radians
+    angles_LEO = wrap_angle_rad_2pi(angles_LEO)
+    #angles_LEO = (angles_LEO + np.pi) % (2 * np.pi) - np.pi
 
-    #GMO
-    theta_dot_GMO = np.sqrt(mu/r_GMO**3) #rad/s
-    angles_GMO = np.array([0,0,250])*np.pi/180 #Ω,i,θ(t_0), in radians
-    angles_GMO += np.array([0,0, theta_dot_GMO*t]) #Ω,i,θ(t), in radians
-    angles_GMO = wrap_angle_rad_2pi(angles_GMO)
-    #angles_GMO = (angles_GMO + np.pi) % (2 * np.pi) - np.pi
+    #GEO
+    theta_dot_GEO = np.sqrt(mu/r_GEO**3) #rad/s
+    angles_GEO = np.array([0,0,250])*np.pi/180 #Ω,i,θ(t_0), in radians
+    angles_GEO += np.array([0,0, theta_dot_GEO*t]) #Ω,i,θ(t), in radians
+    angles_GEO = wrap_angle_rad_2pi(angles_GEO)
+    #angles_GEO = (angles_GEO + np.pi) % (2 * np.pi) - np.pi
     
     
     # Building delta_r
-    r_GMO_inertial, v_GMO_inertial = orbitalElements2Inertial(r_GMO, angles_GMO)
-    r_LMO_inertial, v_LMO_inertial = orbitalElements2Inertial(r_LMO, angles_LMO)
-    delta_r = r_GMO_inertial - r_LMO_inertial
+    r_GEO_inertial, v_GEO_inertial = orbitalElements2Inertial(r_GEO, angles_GEO)
+    r_LEO_inertial, v_LEO_inertial = orbitalElements2Inertial(r_LEO, angles_LEO)
+    delta_r = r_GEO_inertial - r_LEO_inertial
     
     #Rc frame
     n_3 = np.array([0,0,1])
@@ -430,7 +430,7 @@ def Comms2Inertial(t):
 
 def computeAngularVelocityComms(t):
     '''
-    Computes the angular velocity from the GMO-Pointing Reference Frame (Rc) to the inertial frame (N) written in N
+    Computes the angular velocity from the GEO-Pointing Reference Frame (Rc) to the inertial frame (N) written in N
     ----------
     Arguments:
         t {float} -- time from t_0, in seconds
@@ -565,12 +565,12 @@ def RK4(xdot_func, x_t, u_t, t, dt):
     x_next = x_t + (k1 + 2*k2 + 2*k3 + k4) * dt / 6
     return x_next
 
-def animate_orbit_and_attitude(inertialPosLMO_history, ref_attitudes, meas_attitudes, mode_history, time_history, interval=1):
+def animate_orbit_and_attitude(inertialPosLEO_history, ref_attitudes, meas_attitudes, mode_history, time_history, interval=1):
     """
     Animate 3D orbit and coordinate frames of reference with attitude rotation.
 
     Arguments:
-        inertialPosLMO_history : list of 3D positions (Nx3 array) -- position history for the orbit
+        inertialPosLEO_history : list of 3D positions (Nx3 array) -- position history for the orbit
         ref_attitudes  : list of 3x3 np.array -- reference DCMs
         meas_attitudes : list of 3x3 np.array -- measured DCMs
         mode_history   : list of int           -- mode at each timestep
@@ -584,9 +584,9 @@ def animate_orbit_and_attitude(inertialPosLMO_history, ref_attitudes, meas_attit
     ax = fig.add_subplot(111, projection='3d')
 
     # Orbit data
-    pos_array = np.array(inertialPosLMO_history)
+    pos_array = np.array(inertialPosLEO_history)
     ax.plot(pos_array[:, 0], pos_array[:, 1], pos_array[:, 2], 'b', label='Orbit')
-    ax.scatter([0], [0], [0], color='red', s=80, label='Mars')  # Mars position at origin
+    ax.scatter([0], [0], [0], color='red', s=80, label='Earth')  # Earth position at origin
 
     # Set axis limits (make sure they are large enough to include both the orbit and the attitude axes)
     max_range = np.max(np.abs(pos_array))  # Automatically scale axis limits based on the orbit's range
@@ -641,13 +641,13 @@ def animate_orbit_and_attitude(inertialPosLMO_history, ref_attitudes, meas_attit
             line.remove()
         black_lines.clear()  # Clear the list of black lines
 
-        # Direction from the center (attitude frame) to Mars (origin)
-        direction_to_mars = np.array([0, 0, 0]) - position  # Vector pointing from attitude frame to Mars (origin)
+        # Direction from the center (attitude frame) to Earth (origin)
+        direction_to_earth = np.array([0, 0, 0]) - position  # Vector pointing from attitude frame to Earth (origin)
 
         # Scale the line to be 1.5 times the length of the reference frame's axes (scaled direction)
-        scaled_direction = 1.5 * direction_to_mars
+        scaled_direction = 1.5 * direction_to_earth
 
-        # Draw the black line from the center (position) to the scaled direction towards Mars
+        # Draw the black line from the center (position) to the scaled direction towards Earth
         black_line = ax.plot([position[0], position[0] + scaled_direction[0]], 
                              [position[1], position[1] + scaled_direction[1]],
                              [position[2], position[2] + scaled_direction[2]], 
@@ -729,15 +729,15 @@ def main():
     time = 0
 
    # Initial conditions
-    #LMO
-    theta_dot_LMO = np.sqrt(mu/r_LMO**3) #rad/sec
-    angles_LMO = np.array([20,30,60])*np.pi/180 #Ω,i,θ(t_0), in radians
-    inertialPosLMO, inertialVelLMO = orbitalElements2Inertial(r_LMO, angles_LMO)
+    #LEO
+    theta_dot_LEO = np.sqrt(mu/r_LEO**3) #rad/sec
+    angles_LEO = np.array([20,35,60])*np.pi/180 #Ω,i,θ(t_0), in radians
+    inertialPosLEO, inertialVelLEO = orbitalElements2Inertial(r_LEO, angles_LEO)
         
-    #GMO
-    theta_dot_GMO = np.sqrt(mu/r_GMO**3) #rad/s
-    angles_GMO = np.array([0,0,250])*np.pi/180 #Ω,i,θ(t_0), in radians
-    inertialPosGMO, inertialVelGMO = orbitalElements2Inertial(r_GMO, angles_GMO)
+    #GEO
+    theta_dot_GEO = np.sqrt(mu/r_GEO**3) #rad/s
+    angles_GEO = np.array([0,0,250])*np.pi/180 #Ω,i,θ(t_0), in radians
+    inertialPosGEO, inertialVelGEO = orbitalElements2Inertial(r_GEO, angles_GEO)
     
     #Spacecraft
     sigma_BN = np.array([0.3, -0.4, 0.5])
@@ -760,8 +760,8 @@ def main():
     attitudeError_DCM_history= [MRP2DCM(sigma_BN)]
 
     control_history = [np.array([0,0,0])]
-    inertialPosLMO_history = [ inertialPosLMO ]
-    inertialPosGMO_history = [ inertialPosGMO ]
+    inertialPosLEO_history = [ inertialPosLEO ]
+    inertialPosGEO_history = [ inertialPosGEO ]
 
     time_history = [0]
     
@@ -775,7 +775,7 @@ def main():
 
 
         # Determine the mission mode
-        mode = getMissionMode(inertialPosLMO, inertialPosGMO, time)
+        mode = getMissionMode(inertialPosLEO, inertialPosGEO, time)
         if(mode==INIT):
             reference_attitude_DCM = init2Inertial()
             reference_angular_velocity = computeAngularVelocitySun()
@@ -841,22 +841,22 @@ def main():
         time_history.append(time)
 
         # Propagate dynamics (theta - mean anomaly)
-        angles_LMO += np.array([0,0, theta_dot_LMO*dt]) #Ω,i,θ(t), in radians
-        angles_GMO += np.array([0,0, theta_dot_GMO*dt]) #Ω,i,θ(t), in radians
-        angles_LMO = wrap_angle_rad_2pi(angles_LMO)
-        angles_GMO = wrap_angle_rad_2pi(angles_GMO)
+        angles_LEO += np.array([0,0, theta_dot_LEO*dt]) #Ω,i,θ(t), in radians
+        angles_GEO += np.array([0,0, theta_dot_GEO*dt]) #Ω,i,θ(t), in radians
+        angles_LEO = wrap_angle_rad_2pi(angles_LEO)
+        angles_GEO = wrap_angle_rad_2pi(angles_GEO)
 
-        #angles_LMO = (angles_LMO + np.pi) % (2 * np.pi) - np.pi
-        #angles_GMO = (angles_GMO + np.pi) % (2 * np.pi) - np.pi
+        #angles_LEO = (angles_LEO + np.pi) % (2 * np.pi) - np.pi
+        #angles_GEO = (angles_GEO + np.pi) % (2 * np.pi) - np.pi
 
-        inertialPosLMO, inertialVelLMO = orbitalElements2Inertial(r_LMO, angles_LMO)
-        inertialPosGMO, inertialVelGMO = orbitalElements2Inertial(r_GMO, angles_GMO)
+        inertialPosLEO, inertialVelLEO = orbitalElements2Inertial(r_LEO, angles_LEO)
+        inertialPosGEO, inertialVelGEO = orbitalElements2Inertial(r_GEO, angles_GEO)
 
-        inertialPosLMO_history.append(inertialPosLMO)
-        inertialPosGMO_history.append(inertialPosGMO)
+        inertialPosLEO_history.append(inertialPosLEO)
+        inertialPosGEO_history.append(inertialPosGEO)
 
     if(SHOW_ATTITUDE):
-        animate_orbit_and_attitude(inertialPosLMO_history, reference_attitude_DCM_history,measured_DCM_history, mode_history, time_history)
+        animate_orbit_and_attitude(inertialPosLEO_history, reference_attitude_DCM_history,measured_DCM_history, mode_history, time_history)
     
     # Plot
     if(PLOT_OFFLINE):
@@ -884,10 +884,10 @@ def main():
 
         fig = plt.figure(figsize=(8, 8))
         ax = fig.add_subplot(111, projection='3d')
-        pos_array = np.array(inertialPosLMO_history)
+        pos_array = np.array(inertialPosLEO_history)
         print(pos_array.shape)
         ax.plot(pos_array[:,0], pos_array[:,1], pos_array[:,2], 'b', label='Orbit')
-        ax.scatter([0], [0], [0], color='red', s=80, label='Mars')
+        ax.scatter([0], [0], [0], color='red', s=80, label='Earth')
         # Formatting
         ax.set_xlabel('X (km)')
         ax.set_ylabel('Y (km)')
@@ -972,7 +972,7 @@ def main():
     print("SIMULATION ENDED")
     if(ANIM_3D):
         print("ANIMATING")
-        ani = animate(inertialPosLMO_history, inertialPosGMO_history, measured_DCM_history, attitudeError_DCM_history, mode_history, dt)
+        ani = animate(inertialPosLEO_history, inertialPosGEO_history, measured_DCM_history, attitudeError_DCM_history, mode_history, dt)
         print("ANIMATION ENDED")
         print("END")
 

@@ -3,11 +3,11 @@ import numpy as np
 # ------------------------------
 # Planet and Orbit Parameters
 # ------------------------------
-R_planet = 3396.19  # Radius of Mars in kilometers (km)
-h = 400  # Altitude of the Low Mars Orbit (LMO) in kilometers (km)
-mu = 42828.3  # Gravitational parameter for Mars (in km^3/s^2)
-r_LMO = R_planet + h  # Radius of the Low Mars Orbit (LMO) in kilometers (km)
-r_GMO = 20424.2  # Radius of the Geostationary Mars Orbit (GMO) in kilometers (km)
+R_planet = 6378.137  # Radius of Earth in kilometers (km)
+h = 350  # Altitude of the Low Earth Orbit (LEO) in kilometers (km)
+mu = 398600.4418  # Gravitational parameter for Earth (in km^3/s^2)
+r_LEO = R_planet + h  # Radius of the Low Earth Orbit (LEO) in kilometers (km)
+r_GEO = 42164.0  # Radius of the Geostationary Earth Orbit (GEO) in kilometers (km), used by the relay satellite in COMMS_MODE
 
 # ------------------------------
 # Display Settings
@@ -29,7 +29,7 @@ COMMS_MODE = 3  # Communications mode (satellite is oriented to communicate with
 # Mission Parameters
 # ------------------------------
 # This parameter defines the angular difference that needs to be met for communication to be possible
-# between the Low Mars Orbit (LMO) and Geostationary Mars Orbit (GMO) satellites. The angular difference 
+# between the Low Earth Orbit (LEO) satellite and the Geostationary Earth Orbit (GEO) relay satellite. The angular difference
 # must be less than the specified threshold for communications to be possible.
 ANG_DIFF_FOR_COMMUNICATIONS = 35  # Maximum allowable angular difference for satellite communications (in degrees)
 

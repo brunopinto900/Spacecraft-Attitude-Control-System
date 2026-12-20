@@ -48,23 +48,23 @@ def orbitalElements2Inertial(r, angles):
 
 def Inertial2Hill(t):
     '''
-    Computes the Direct Cosine Matrix from the Hill Frame (LMO) to the inertial frame (N)
+    Computes the Direct Cosine Matrix from the Hill Frame (LEO) to the inertial frame (N)
     Arguments:
         t {float} -- time from t_0, in seconds
     Returns:
         (3,3) np.array -- Direct Cosine Matrix HN
     '''
-    # Initial conditions for LMO
-    theta_dot_LMO = np.sqrt(mu / r_LMO**3)  # rad/sec
-    angles_LMO = np.array([20, 30, 60]) * np.pi / 180  # Ω,i,θ(t_0), in radians
-    angles_LMO += np.array([0, 0, theta_dot_LMO * t])  # Ω,i,θ(t), in radians
+    # Initial conditions for LEO
+    theta_dot_LEO = np.sqrt(mu / r_LEO**3)  # rad/sec
+    angles_LEO = np.array([20, 35, 60]) * np.pi / 180  # Ω,i,θ(t_0), in radians
+    angles_LEO += np.array([0, 0, theta_dot_LEO * t])  # Ω,i,θ(t), in radians
     
     # Computing inertial np.arrays
-    r_inertial_LMO, r_dot_inertial_LMO = orbitalElements2Inertial(r_LMO, angles_LMO)
+    r_inertial_LEO, r_dot_inertial_LEO = orbitalElements2Inertial(r_LEO, angles_LEO)
     
     # Computing Hill Frame versors
-    i_r = r_inertial_LMO / np.linalg.norm(r_inertial_LMO)
-    i_h = np.cross(r_inertial_LMO, r_dot_inertial_LMO) / np.linalg.norm(np.cross(r_inertial_LMO, r_dot_inertial_LMO))
+    i_r = r_inertial_LEO / np.linalg.norm(r_inertial_LEO)
+    i_h = np.cross(r_inertial_LEO, r_dot_inertial_LEO) / np.linalg.norm(np.cross(r_inertial_LEO, r_dot_inertial_LEO))
     i_theta = np.cross(i_h, i_r)
     NH = np.array([i_r, i_theta, i_h])
     HN = NH.T
@@ -106,11 +106,11 @@ def test_axes_definitions():
     HN = Inertial2Hill(t)
 
     # Compute inertial pos/vel manually
-    theta_dot_LMO = np.sqrt(mu / r_LMO**3)
-    angles = np.array([20, 30, 60]) * np.pi / 180
-    angles += np.array([0, 0, theta_dot_LMO * t])
+    theta_dot_LEO = np.sqrt(mu / r_LEO**3)
+    angles = np.array([20, 35, 60]) * np.pi / 180
+    angles += np.array([0, 0, theta_dot_LEO * t])
 
-    rN, vN = orbitalElements2Inertial(r_LMO, angles)
+    rN, vN = orbitalElements2Inertial(r_LEO, angles)
 
     # Analytical Hill directions
     i_r_expected = rN / np.linalg.norm(rN)
@@ -136,8 +136,8 @@ def test_initial_alignment():
     HN = Inertial2Hill(0)
 
     # initial angles
-    angles = np.array([20, 30, 60]) * np.pi / 180
-    rN, vN = orbitalElements2Inertial(r_LMO, angles)
+    angles = np.array([20, 35, 60]) * np.pi / 180
+    rN, vN = orbitalElements2Inertial(r_LEO, angles)
 
     # expected Hill axes
     i_r_expected = rN / np.linalg.norm(rN)
@@ -204,7 +204,7 @@ def test_angular_rate():
     1. The angular rate of the Hill frame is determined by the time derivative of the Hill frame's i_theta vector.
     2. The angle between i_theta vectors at times t and t + dt should match the expected angular rate.
     """
-    theta_dot = np.sqrt(mu / r_LMO**3)
+    theta_dot = np.sqrt(mu / r_LEO**3)
 
     t = 500
     dt = 1.0  # 1-second step
