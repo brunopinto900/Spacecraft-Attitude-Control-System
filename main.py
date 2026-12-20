@@ -152,6 +152,23 @@ def DCM2MRP_(C):
     return normalize_mrp(q)
 
 
+def mekf(sigma_BN_true, w_BN_B_true):
+    """
+    Placeholder MEKF: for now just passes the ground-truth attitude and
+    body rates through as the estimated state (no noise, no filtering).
+
+    Arguments:
+        sigma_BN_true : (3,) array -- true MRP attitude
+        w_BN_B_true   : (3,) array -- true angular velocity, body frame
+
+    Returns:
+        sigma_BN_est : (3,) array -- estimated MRP attitude
+        w_BN_B_est   : (3,) array -- estimated angular velocity, body frame
+    """
+    sigma_BN_est = sigma_BN_true
+    w_BN_B_est = w_BN_B_true
+    return sigma_BN_est, w_BN_B_est
+
 def calculateError(measured_body_attitude_mrp,
                   measured_angular_velocity,
                   reference_attitude_DCM,
@@ -735,6 +752,8 @@ def main():
     reference_angularVel_history = [w_BN_B]
     measured_sigma_history = [sigma_BN]
     measured_angularVel_history = [w_BN_B]
+    estimated_sigma_history = [sigma_BN]
+    estimated_angularVel_history = [w_BN_B]
 
     reference_attitude_DCM_history = [MRP2DCM(sigma_BN)]
     measured_DCM_history = [(MRP2DCM(sigma_BN))]
@@ -751,10 +770,9 @@ def main():
         #if(time % 100 == 0):
          #  print("TIME = "+ str(time) )
         
-        # Get measured state from sensors
-        measured_body_attitude_mrp = sigma_BN
-        measured_angular_velocity = w_BN_B
-        
+        # Get estimated state from the MEKF (currently a pass-through of the truth)
+        measured_body_attitude_mrp, measured_angular_velocity = mekf(sigma_BN, w_BN_B)
+
 
         # Determine the mission mode
         mode = getMissionMode(inertialPosLMO, inertialPosGMO, time)
@@ -815,6 +833,8 @@ def main():
         measured_sigma_history.append(sigma_BN)
         measured_DCM_history.append(MRP2DCM(sigma_BN))
         measured_angularVel_history.append(w_BN_B)
+        estimated_sigma_history.append(measured_body_attitude_mrp)
+        estimated_angularVel_history.append(measured_angular_velocity)
 
         # Propagate time
         time = time + dt
@@ -925,6 +945,26 @@ def main():
         plt.xlabel("Time (s)")
         plt.ylabel("Torque (N·m)")
         plt.legend(['τ1','τ2','τ3'])
+        plt.tight_layout()
+
+        # Estimated (MEKF) vs ground truth
+        plt.figure(figsize=(10,6))
+        plt.subplot(2,1,1)
+        plt.plot(time_plot, measured_sigma_history, '-', label=['σ1 true','σ2 true','σ3 true'])
+        plt.gca().set_prop_cycle(None)
+        plt.plot(time_plot, estimated_sigma_history, '--', label=['σ1 est','σ2 est','σ3 est'])
+        plt.title("MEKF Estimated vs True MRP Attitude")
+        plt.xlabel("Time (s)")
+        plt.ylabel("σ")
+        plt.legend()
+        plt.subplot(2,1,2)
+        plt.plot(time_plot, measured_angularVel_history, '-', label=['ω1 true','ω2 true','ω3 true'])
+        plt.gca().set_prop_cycle(None)
+        plt.plot(time_plot, estimated_angularVel_history, '--', label=['ω1 est','ω2 est','ω3 est'])
+        plt.title("MEKF Estimated vs True Angular Rate")
+        plt.xlabel("Time (s)")
+        plt.ylabel("ω (rad/s)")
+        plt.legend()
         plt.tight_layout()
 
         plt.show()
