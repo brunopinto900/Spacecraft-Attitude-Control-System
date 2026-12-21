@@ -9,11 +9,21 @@ there's no null-space axis to look for. What's actually tested here:
 1. All three attitude-error components should collapse together (no single axis lingers,
    unlike the single-vector sensors).
 2. The LEO-specific dropout failure mode: the star tracker goes blind when sunlit Earth
-   or the Sun enters its field of view. Modeled here by simply not calling
-   correct_star_tracker() during a dropout window -- predict() (gyro propagation) still
-   runs every step. With actual (nonzero) gyro noise this time -- unlike the earlier
-   noise-free observability tests -- so the point of this test (uncertainty grows while
-   blind, and snaps back down on reacquisition) is actually visible.
+   or the Sun enters its field of view (its baffle's stray-light exclusion cone, not just
+   the exact boresight). Modeled here by simply not calling correct_star_tracker() during
+   a dropout window -- predict() (gyro propagation) still runs every step. With actual
+   (nonzero) gyro noise this time -- unlike the earlier noise-free observability tests --
+   so the point of this test (uncertainty grows while blind, and snaps back down on
+   reacquisition) is actually visible.
+
+   The dropout window here is a simplified stand-in, not a model of the real geometry:
+   in practice this is two separate, generally non-overlapping exclusion cones -- one
+   centered on nadir (Earth-blocked, half-angle arcsin(R_Earth/orbit_radius), bigger at
+   lower altitudes) and one centered on the Sun line (Sun-blinded, roughly fixed angular
+   size, largely altitude-independent). They rarely coincide, which is why real missions
+   can run a star tracker continuously given the right boresight mounting -- that mission-
+   analysis/geometry question doesn't change the filter math, only when correct_star_
+   tracker() would actually be callable.
 """
 import numpy as np
 import matplotlib.pyplot as plt
