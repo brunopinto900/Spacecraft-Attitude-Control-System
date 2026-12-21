@@ -117,7 +117,10 @@ def tmi_disturbance(t, delta_B, spin_rpm=31.0, active=True):
     spinning about b1 (the nadir axis in Nadir Mode). Vector in BODY frame -- add
     directly to B_true (also body-frame, with magnitude). b1=(1,0,0), b2=(0,1,0),
     b3=(0,0,1) are just the body basis vectors, so the disturbance rotating in the
-    b2-b3 plane (perpendicular to the spin axis b1) is simply:"""
+    b2-b3 plane (perpendicular to the spin axis b1) is simply:
+
+    Design choice: a perfectly clean, deterministic sinusoid, no amplitude/phase
+    jitter added -- no real data to characterize any real-world jitter against."""
     if not active:
         return np.zeros(3)
     omega = 2 * np.pi * spin_rpm / 60.0  # rad/s
