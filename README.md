@@ -35,7 +35,8 @@ Attitude estimation (MEKF) is being developed as a sub-project, with a general-p
 
 - **Gyroscope** — redundant 3-axis rate gyros; propagates attitude between updates and feeds the MEKF's process model.
 - **Sun sensor** — fine sun-vector reference (used in Sun Mode).
-- **Star tracker / horizon sensor** — primary nadir/attitude reference for nadir-pointing operation (used in Nadir Mode).
+- **Horizon/Earth sensor** — nadir reference for nadir-pointing operation (used in Nadir Mode).
+- **Star tracker** — images star patterns, matches them against a catalog, and outputs a full attitude solution each frame (not a single vector, unlike the other sensors above). Known LEO-specific failure mode to model: dropout/blinding when sunlit Earth or the Sun enters its field of view, which needs baffling/attitude-dependent avoidance in practice — planned as a fault-injection case for its test, same spirit as the TRMM sun-interference scenario below.
 - **Magnetometer** — backup vector reference, used when the primary attitude reference is degraded or unavailable.
 
 TRIAD / Davenport's q-method (see `triad_and_davenport.py`) are used only for **initialization** — computing the initial attitude estimate `q0`/`sigma0` from two vector measurements before the MEKF starts recursive estimation.

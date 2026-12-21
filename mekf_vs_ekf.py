@@ -146,6 +146,24 @@ class MEKF:
         IKH = np.eye(3) - K @ H                               # dtheta is now 0 (reset)
         self.P = IKH @ self.P @ IKH.T + K @ R @ K.T
 
+    def correct_star_tracker(self, qBN_starTracker, sigma):
+        """Full-attitude measurement (e.g. a star tracker), H = I3 on dtheta."""
+        H = np.eye(3)
+        R = sigma**2 * np.eye(3)
+        S = H @ self.P @ H.T + R
+        K = self.P @ H.T @ np.linalg.inv(S)
+
+        dq = quat_mul(qBN_starTracker, quat_inv(self.q))   # truth(meas) = dq (x) q_hat
+        if dq[3] < 0:
+            dq = -dq                                       # resolve quaternion sign ambiguity
+        innovation = 2 * dq[:3]                            # small-angle inverse of delta_q()
+
+        dtheta = K @ innovation
+        self.q = quat_mul(delta_q(dtheta), self.q)         # inject
+        self.q /= np.linalg.norm(self.q)
+        IKH = np.eye(3) - K @ H                            # dtheta is now 0 (reset)
+        self.P = IKH @ self.P @ IKH.T + K @ R @ K.T
+
     def P_theta(self):
         return (self.P + self.P.T) / 2
 
