@@ -94,7 +94,14 @@ for step in range(1, n_steps + 1):
     v_B_true = A_of_q(q_true) @ v_N
 
     # Same measurement noise realization fed to both filters.
+    # Unlike mekf_earth_sensor_test.py's noise-free correct() (which isolates the pure
+    # observability mechanism), real noise is used here on purpose: the whole point of
+    # this test is separating a systematic BIAS from the ordinary noise floor, which
+    # needs noise to even be a meaningful distinction (with sigma=0, any nonzero
+    # steady-state error would trivially "prove" a bias, biased or not).
     meas_noise = rng.normal(0.0, sigma_mag, 3)
+    # cross(noise, v) models noise as a small rotation (perpendicular to v, so it only
+    # perturbs direction, not magnitude, to first order) -- not a generic additive vector.
     v_B_clean = v_B_true + np.cross(meas_noise, v_B_true)
     v_B_clean /= np.linalg.norm(v_B_clean)
 

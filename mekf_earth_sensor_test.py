@@ -70,6 +70,10 @@ for k_step in range(1, n_steps + 1):
     v_N = nadir_vector(t)
     v_B = A_of_q(q_true) @ v_N  # Earth sensor output after its DSP chain, no noise
     mekf.correct(v_B, v_N, sigma=1e-6)  # near-zero sigma: noise-free measurement
+    # Deliberately noise-free: this test isolates the pure observability/null-space
+    # mechanism, which noise would blur. Contrast magnetometer_bias_test.py, which
+    # uses real noise because it needs to separate a systematic bias from the noise
+    # floor -- without noise there'd be nothing to distinguish "biased" from "not".
 
     t_history.append(t)
     dtheta_history.append(error_vector(q_true, mekf.q))
