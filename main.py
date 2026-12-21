@@ -840,7 +840,9 @@ def main():
         time = time + dt
         time_history.append(time)
 
-        # Propagate dynamics (theta - mean anomaly)
+        # Propagate dynamics (theta - mean anomaly). Idealized two-body circular orbit (no
+        # J2/drag/third-body) -- some model error is irreducible, which is what estimation
+        # (not a "more complete" propagation model) is for. See README Model Fidelity.
         angles_LEO += np.array([0,0, theta_dot_LEO*dt]) #Ω,i,θ(t), in radians
         angles_GEO += np.array([0,0, theta_dot_GEO*dt]) #Ω,i,θ(t), in radians
         angles_LEO = wrap_angle_rad_2pi(angles_LEO)
