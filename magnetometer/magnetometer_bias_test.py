@@ -106,6 +106,9 @@ for step in range(1, n_steps + 1):
     meas_noise = rng.normal(0.0, sigma_mag, 3)
     # cross(noise, v) models noise as a small rotation (perpendicular to v, so it only
     # perturbs direction, not magnitude, to first order) -- not a generic additive vector.
+    # This is the small-angle limit of Rodrigues' rotation formula: v_new = v*cos(theta)
+    # + (n_hat x v)*sin(theta) + n_hat(n_hat.v)(1-cos(theta)) -> v + theta*(n_hat x v)
+    # as theta -> 0 (cos->1, sin->theta, last term -> 0).
     v_B_clean = v_B_true + np.cross(meas_noise, v_B_true)
     v_B_clean /= np.linalg.norm(v_B_clean)
 
