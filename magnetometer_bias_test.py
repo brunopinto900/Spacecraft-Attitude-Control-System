@@ -1,0 +1,154 @@
+"""
+Magnetometer alignment/calibration bias failure mode (see
+ATTITUDE_ESTIMATION_NOTES.md and references/trmm_kalman_filter_flight_results.md --
+TRMM's TAM-to-body alignment matrix bug). Unlike the other sensors' dropout failure
+modes (skip correct() for a window), a bad calibration matrix doesn't make the
+magnetometer unavailable -- it's used every step, just silently wrong. Modeled here as
+an exact fixed rotation of v_B about an arbitrary axis, by BIAS_ANGLE -- a real
+rotation (via delta_q/A_of_q), not an additive-vector-plus-renormalize approximation,
+since a misalignment IS physically a small fixed rotation between the sensor frame
+and the body frame it's assumed to share. BIAS_ANGLE = 0.5 deg is the actual H-matrix
+alignment error magnitude quoted in the TRMM paper for the uncorrected TAM alignment
+bug [1, p. 6] -- not an arbitrary pick.
+
+Runs two MEKFs side by side, fed the identical noise realization each step so the
+comparison isolates the bias's effect:
+  - mekf_clean: correct() gets the true (noisy, but unbiased) v_B
+  - mekf_biased: correct() gets v_B perturbed by the fixed bias offset, then
+    renormalized -- same sensor, same noise, but never recalibrated
+
+Expected result: mekf_clean's error settles near 0 deg (at the noise floor, not
+exactly 0, same as every other noisy test in this project). mekf_biased's error
+should settle at a nonzero steady-state offset instead. That offset will generally be
+SMALLER than BIAS_ANGLE itself and will vary over the orbit, not match it 1:1 or stay
+constant -- H = [v_B_hat x] nulls out whatever part of the injected rotation happens
+to lie along the current measured direction, the Kalman gain further scales down
+whatever part does get through, and v_B_hat's own direction keeps rotating over the
+orbit (see magnetometer_observability_test.py), so the "visible" fraction of the bias
+keeps changing. The filter has no way to distinguish "the body is rotated" from "the
+sensor is lying," so whatever gets through becomes a believable but wrong estimate.
+"""
+import numpy as np
+import matplotlib.pyplot as plt
+
+from mekf_vs_ekf import MEKF, A_of_q, quat_mul, delta_q, error_vector, transition
+from config import mu, r_LEO
+from magnetometer_model import dipole_moment_inertial, magnetic_field_inertial
+
+DEG = np.pi / 180.0
+
+i_r0 = np.array([0.0, 1.0, 0.0])
+k = np.array([0.3, 0.0, 0.95])
+k = k / np.linalg.norm(k)
+theta_dot = np.sqrt(mu / r_LEO**3)
+period = 2 * np.pi / theta_dot
+
+m_N = dipole_moment_inertial()
+
+def field_direction(t):
+    theta = theta_dot * t
+    i_r = i_r0 * np.cos(theta) + np.cross(k, i_r0) * np.sin(theta)
+    r_N = r_LEO * i_r
+    B_N = magnetic_field_inertial(r_N, m_N)
+    return B_N / np.linalg.norm(B_N)
+
+sigma_g = 1e-3          # gyro angle random walk [rad/sqrt(s)]
+sigma_mag = 0.5 * DEG    # magnetometer accuracy
+
+# Fixed misalignment rotation (uncorrected calibration-matrix stand-in) -- NOT
+# resampled each step, unlike sensor noise. BIAS_ANGLE is the paper's own quoted
+# H-matrix alignment error for TRMM's uncorrected TAM alignment bug [1, p. 6].
+# BIAS_AXIS reuses the same (1,1,1)/sqrt(3) axis convention as this project's other
+# single-sensor tests' initial-error injection, for consistency.
+BIAS_ANGLE = 0.5 * DEG
+BIAS_AXIS = np.array([1.0, 1.0, 1.0]) / np.sqrt(3)
+R_bias = A_of_q(delta_q(BIAS_AXIS * BIAS_ANGLE))
+
+q_true = np.array([0.0, 0.0, 0.0, 1.0])  # BN = I: body static, aligned with inertial
+
+err_axis = np.array([1.0, 1.0, 1.0]) / np.sqrt(3)
+q_hat0 = quat_mul(delta_q(err_axis * 10 * DEG), q_true)
+
+mekf_clean = MEKF(q_hat0.copy(), sigma0=0.5 * DEG)
+mekf_biased = MEKF(q_hat0.copy(), sigma0=0.5 * DEG)
+
+dt = 5.0
+n_steps = int(2 * period / dt)
+rng = np.random.default_rng(0)
+
+t_history = [0.0]
+err_clean_history = [error_vector(q_true, mekf_clean.q)]
+err_biased_history = [error_vector(q_true, mekf_biased.q)]
+
+for step in range(1, n_steps + 1):
+    t = step * dt
+    q_true = transition(np.zeros(3), dt) @ q_true
+    q_true /= np.linalg.norm(q_true)
+
+    # Same gyro noise realization fed to both filters.
+    w_gyro = rng.normal(0.0, sigma_g / np.sqrt(dt), 3)
+    mekf_clean.predict(w=w_gyro, dt=dt, sigma_g=sigma_g)
+    mekf_biased.predict(w=w_gyro, dt=dt, sigma_g=sigma_g)
+
+    v_N = field_direction(t)
+    v_B_true = A_of_q(q_true) @ v_N
+
+    # Same measurement noise realization fed to both filters.
+    meas_noise = rng.normal(0.0, sigma_mag, 3)
+    v_B_clean = v_B_true + np.cross(meas_noise, v_B_true)
+    v_B_clean /= np.linalg.norm(v_B_clean)
+
+    v_B_biased = R_bias @ v_B_clean  # exact rotation, norm preserved -- no renormalization needed
+
+    mekf_clean.correct(v_B_clean, v_N, sigma_mag)
+    mekf_biased.correct(v_B_biased, v_N, sigma_mag)
+
+    t_history.append(t)
+    err_clean_history.append(error_vector(q_true, mekf_clean.q))
+    err_biased_history.append(error_vector(q_true, mekf_biased.q))
+
+t_history = np.array(t_history)
+err_clean_history = np.degrees(np.array(err_clean_history))
+err_biased_history = np.degrees(np.array(err_biased_history))
+
+diff_history = err_biased_history - err_clean_history
+
+fig, axes = plt.subplots(3, 1, figsize=(10, 11), sharex=True)
+labels = ['error about b1', 'error about b2', 'error about b3']
+for i in range(3):
+    axes[0].plot(t_history, err_clean_history[:, i], label=labels[i])
+axes[0].axhline(0, color='k', lw=0.5)
+axes[0].set_title("MEKF attitude error, magnetometer with CORRECT calibration (noisy)")
+axes[0].set_ylabel("Attitude error (deg)")
+axes[0].legend()
+axes[0].grid(True)
+
+for i in range(3):
+    axes[1].plot(t_history, err_biased_history[:, i], label=labels[i])
+axes[1].axhline(0, color='k', lw=0.5)
+axes[1].set_title("MEKF attitude error, magnetometer with UNCORRECTED bias (same noise)")
+axes[1].set_ylabel("Attitude error (deg)")
+axes[1].legend()
+axes[1].grid(True)
+
+for i in range(3):
+    axes[2].plot(t_history, diff_history[:, i], label=labels[i])
+axes[2].axhline(0, color='k', lw=0.5)
+axes[2].set_title("Difference (biased - clean) -- isolates the bias's effect from shared noise")
+axes[2].set_xlabel("Time (s)")
+axes[2].set_ylabel("Error difference (deg)")
+axes[2].legend()
+axes[2].grid(True)
+
+plt.tight_layout()
+plt.show()
+
+# Steady-state: average over the second half of the run (past transient settling)
+steady_idx = n_steps // 2
+print("Steady-state mean attitude error [deg] (averaged over 2nd half of run):\n")
+print("  Clean calibration:  b1=%.4f  b2=%.4f  b3=%.4f" %
+      tuple(np.mean(err_clean_history[steady_idx:], axis=0)))
+print("  Biased calibration: b1=%.4f  b2=%.4f  b3=%.4f" %
+      tuple(np.mean(err_biased_history[steady_idx:], axis=0)))
+print("\nInjected misalignment: exact %.3f deg rotation about axis %s" %
+      (np.degrees(BIAS_ANGLE), BIAS_AXIS))
