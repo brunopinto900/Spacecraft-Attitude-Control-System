@@ -18,6 +18,10 @@ unboundedly through both daylight and eclipse alike. Eclipse only matters for b1
 the only thing that interrupts their corrections); for b2 the sun being visible or not is
 irrelevant, since that axis was never being corrected to begin with.
 """
+import os
+import sys
+sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))  # repo root, for mekf_vs_ekf/config
+
 import numpy as np
 import matplotlib.pyplot as plt
 

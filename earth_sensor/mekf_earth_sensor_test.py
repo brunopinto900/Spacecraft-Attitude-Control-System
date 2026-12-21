@@ -19,6 +19,10 @@ emerges over time from this sensor alone, which would NOT happen if the spacecra
 commanded to nadir-point (keeping one body axis continuously aligned with nadir) -- in
 that case the rotation about that axis stays permanently unobservable to this sensor.
 """
+import os
+import sys
+sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))  # repo root, for mekf_vs_ekf/config
+
 import numpy as np
 import matplotlib.pyplot as plt
 

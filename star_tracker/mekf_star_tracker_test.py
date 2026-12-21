@@ -25,6 +25,10 @@ there's no null-space axis to look for. What's actually tested here:
    analysis/geometry question doesn't change the filter math, only when correct_star_
    tracker() would actually be callable.
 """
+import os
+import sys
+sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))  # repo root, for mekf_vs_ekf/config
+
 import numpy as np
 import matplotlib.pyplot as plt
 

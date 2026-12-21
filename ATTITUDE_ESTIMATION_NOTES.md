@@ -93,22 +93,22 @@ Open thread, not yet verified: the likely mechanism is that the Kalman gain `K` 
 
 ## Verified Test Results (MEKF Sensor Suite)
 
-Numbers actually produced by running each test script, not just the mechanism descriptions above. Same injected initial error in each (10° about `(1,1,1)/√3`) unless noted. Every result below is reproducible by running the named script directly — each is standalone (no `main.py` wiring needed), and prints its own numbers plus pops up its own plot(s):
+Numbers actually produced by running each test script, not just the mechanism descriptions above. Same injected initial error in each (10° about `(1,1,1)/√3`) unless noted. Every result below is reproducible by running the named script directly — each is standalone (no `main.py` wiring needed), and prints its own numbers plus pops up its own plot(s). Scripts are grouped into per-sensor subfolders (`magnetometer/`, `earth_sensor/`, `sun_sensor/`, `star_tracker/`); run them from the repo root with the path shown — each one adds the repo root to its own `sys.path`, so it works from any working directory:
 
 | Script | Run with |
 |---|---|
-| `mekf_sun_sensor_test.py` | `python3 mekf_sun_sensor_test.py` |
-| `mekf_earth_sensor_test.py` | `python3 mekf_earth_sensor_test.py` |
-| `mekf_earth_sensor_nadir_pointing_test.py` | `python3 mekf_earth_sensor_nadir_pointing_test.py` |
-| `mekf_star_tracker_test.py` | `python3 mekf_star_tracker_test.py` |
-| `mekf_sun_sensor_eclipse_test.py` | `python3 mekf_sun_sensor_eclipse_test.py` |
-| `mekf_earth_sensor_dropout_test.py` | `python3 mekf_earth_sensor_dropout_test.py` |
-| `magnetometer_observability_test.py` | `python3 magnetometer_observability_test.py` |
-| `magnetometer_local_alignment_test.py` | `python3 magnetometer_local_alignment_test.py` |
-| `magnetometer_bias_test.py` | `python3 magnetometer_bias_test.py` |
-| `magnetometer_ephemeris_error_test.py` | `python3 magnetometer_ephemeris_error_test.py` |
+| `sun_sensor/mekf_sun_sensor_test.py` | `python3 sun_sensor/mekf_sun_sensor_test.py` |
+| `earth_sensor/mekf_earth_sensor_test.py` | `python3 earth_sensor/mekf_earth_sensor_test.py` |
+| `earth_sensor/mekf_earth_sensor_nadir_pointing_test.py` | `python3 earth_sensor/mekf_earth_sensor_nadir_pointing_test.py` |
+| `star_tracker/mekf_star_tracker_test.py` | `python3 star_tracker/mekf_star_tracker_test.py` |
+| `sun_sensor/mekf_sun_sensor_eclipse_test.py` | `python3 sun_sensor/mekf_sun_sensor_eclipse_test.py` |
+| `earth_sensor/mekf_earth_sensor_dropout_test.py` | `python3 earth_sensor/mekf_earth_sensor_dropout_test.py` |
+| `magnetometer/magnetometer_observability_test.py` | `python3 magnetometer/magnetometer_observability_test.py` |
+| `magnetometer/magnetometer_local_alignment_test.py` | `python3 magnetometer/magnetometer_local_alignment_test.py` |
+| `magnetometer/magnetometer_bias_test.py` | `python3 magnetometer/magnetometer_bias_test.py` |
+| `magnetometer/magnetometer_ephemeris_error_test.py` | `python3 magnetometer/magnetometer_ephemeris_error_test.py` |
 
-Sensor-model-only demos (no MEKF, just the sensor/ephemeris model itself, referenced in Onboard Sensors above): `python3 sun_sensor_model.py`, `python3 magnetometer_model.py`.
+Sensor-model-only demos (no MEKF, just the sensor/ephemeris model itself, referenced in Onboard Sensors above): `python3 sun_sensor/sun_sensor_model.py`, `python3 magnetometer/magnetometer_model.py`.
 
 **`mekf_sun_sensor_test.py`** (sun sensor, static spacecraft, noise-free): b1/b3 collapse to ~0° at the first correction; b2 (sun-aligned) frozen for the entire run (`-5.766° → -5.781°`).
 

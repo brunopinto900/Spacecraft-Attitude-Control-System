@@ -11,6 +11,10 @@ and the spacecraft starts at BN = I, so v_B = n2 = b2 too), so the attitude-erro
 component along b2 is unobservable to the sun sensor alone: it should NOT be
 corrected and should persist ("drift") while the b1/b3 components collapse to zero.
 """
+import os
+import sys
+sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))  # repo root, for mekf_vs_ekf/config
+
 import numpy as np
 import matplotlib.pyplot as plt
 

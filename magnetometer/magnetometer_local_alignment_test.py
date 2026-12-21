@@ -15,6 +15,10 @@ bumps are visible. For each of the 3 axes, finds the two instants per orbit wher
 |v_N_i(t)| peaks (closest to the body axis e_i) and checks P_ii's local behavior
 there against a window of "well-observed" P_ii values from the rest of the orbit.
 """
+import os
+import sys
+sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))  # repo root, for mekf_vs_ekf/config
+
 import numpy as np
 import matplotlib.pyplot as plt
 

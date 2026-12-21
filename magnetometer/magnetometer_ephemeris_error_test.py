@@ -29,6 +29,10 @@ rotation). Runs two MEKFs side by side (identical noise draws) plus tracks each
 filter's own P diagonal, to see whether the position-error filter's reported
 uncertainty also behaves differently from the bias case.
 """
+import os
+import sys
+sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))  # repo root, for mekf_vs_ekf/config
+
 import numpy as np
 import matplotlib.pyplot as plt
 
@@ -145,7 +149,7 @@ axes[2].legend()
 axes[2].grid(True)
 
 plt.tight_layout()
-plt.savefig("/tmp/mag_ephemeris.png")
+plt.show()
 
 steady_idx = n_steps // 2
 print("Steady-state (2nd half) attitude error vs truth [deg]:\n")

@@ -28,6 +28,10 @@ orbit (see magnetometer_observability_test.py), so the "visible" fraction of the
 keeps changing. The filter has no way to distinguish "the body is rotated" from "the
 sensor is lying," so whatever gets through becomes a believable but wrong estimate.
 """
+import os
+import sys
+sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))  # repo root, for mekf_vs_ekf/config
+
 import numpy as np
 import matplotlib.pyplot as plt
 
