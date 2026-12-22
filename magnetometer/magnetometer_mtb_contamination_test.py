@@ -97,6 +97,8 @@ err_clean_history = [error_vector(q_true, mekf_clean.q)]
 err_mtb_history = [error_vector(q_true, mekf_mtb.q)]
 resid_clean_history = [0.0]
 resid_mtb_history = [0.0]
+Pdiag_clean_history = [np.diag(mekf_clean.P).copy()]
+Pdiag_mtb_history = [np.diag(mekf_mtb.P).copy()]
 
 for step in range(1, n_steps + 1):
     t = step * dt
@@ -137,6 +139,8 @@ for step in range(1, n_steps + 1):
     err_mtb_history.append(error_vector(q_true, mekf_mtb.q))
     resid_clean_history.append(resid_clean)
     resid_mtb_history.append(resid_mtb)
+    Pdiag_clean_history.append(np.diag(mekf_clean.P).copy())
+    Pdiag_mtb_history.append(np.diag(mekf_mtb.P).copy())
 
 t_history = np.array(t_history)
 err_clean_history = np.degrees(np.array(err_clean_history))
@@ -144,8 +148,10 @@ err_mtb_history = np.degrees(np.array(err_mtb_history))
 diff_history = err_mtb_history - err_clean_history
 resid_clean_history = np.array(resid_clean_history)
 resid_mtb_history = np.array(resid_mtb_history)
+trace_P_clean_history = np.degrees(np.sqrt(np.sum(Pdiag_clean_history, axis=1)))
+trace_P_mtb_history = np.degrees(np.sqrt(np.sum(Pdiag_mtb_history, axis=1)))
 
-fig, axes = plt.subplots(4, 1, figsize=(10, 14), sharex=True)
+fig, axes = plt.subplots(5, 1, figsize=(10, 17), sharex=True)
 labels = ['error about b1', 'error about b2', 'error about b3']
 for ax, hist, title in [
     (axes[0], err_clean_history, "MEKF attitude error, magnetometer WITHOUT MTB contamination"),
@@ -169,6 +175,15 @@ axes[3].set_ylabel("unitless (unit-vector residual)")
 axes[3].set_xlabel("Time (s)")
 axes[3].legend(fontsize=8)
 axes[3].grid(True)
+
+axes[4].plot(t_history, trace_P_clean_history, label='sqrt(trace P), clean')
+axes[4].plot(t_history, trace_P_mtb_history, label='sqrt(trace P), with MTB', ls='--')
+axes[4].axvspan(PULSE_START, PULSE_START + PULSE_DURATION, color='red', alpha=0.15, label='MTB firing')
+axes[4].set_title("Filter's own reported uncertainty sqrt(trace P) -- does MTB change what the filter THINKS its accuracy is?")
+axes[4].set_ylabel("deg")
+axes[4].set_xlabel("Time (s)")
+axes[4].legend(fontsize=8)
+axes[4].grid(True)
 
 plt.tight_layout()
 plt.show()
@@ -194,5 +209,14 @@ print("  Clean: quiet mean=%.5f std=%.5f | during-pulse mean=%.5f std=%.5f" %
 print("  MTB:   quiet mean=%.5f std=%.5f | during-pulse mean=%.5f std=%.5f" %
       (np.mean(resid_mtb_history[quiet_idx]), np.std(resid_mtb_history[quiet_idx]),
        np.mean(resid_mtb_history[pulse_idx]), np.std(resid_mtb_history[pulse_idx])))
+
+print("\nFilter's own reported uncertainty sqrt(trace P) [deg] -- quiet baseline vs. during the firing pulse:")
+print("  Clean: quiet mean=%.4f std=%.4f | during-pulse mean=%.4f std=%.4f" %
+      (np.mean(trace_P_clean_history[quiet_idx]), np.std(trace_P_clean_history[quiet_idx]),
+       np.mean(trace_P_clean_history[pulse_idx]), np.std(trace_P_clean_history[pulse_idx])))
+print("  MTB:   quiet mean=%.4f std=%.4f | during-pulse mean=%.4f std=%.4f" %
+      (np.mean(trace_P_mtb_history[quiet_idx]), np.std(trace_P_mtb_history[quiet_idx]),
+       np.mean(trace_P_mtb_history[pulse_idx]), np.std(trace_P_mtb_history[pulse_idx])))
+
 print("\nInjected pulse: %.0f nT, duration %.0fs, start t=%.1fs (not from the paper -- see docstring)" %
       (DELTA_B, PULSE_DURATION, PULSE_START))

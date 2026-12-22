@@ -149,6 +149,8 @@ err_tmi_history = [error_vector(q_true, mekf_tmi.q)]
 nadir_mode_history = [False]
 Pdiag_clean_history = [np.diag(mekf_clean.P).copy()]
 Pdiag_tmi_history = [np.diag(mekf_tmi.P).copy()]
+resid_clean_history = [0.0]
+resid_tmi_history = [0.0]
 
 for step in range(1, n_steps + 1):
     t = step * dt
@@ -181,6 +183,11 @@ for step in range(1, n_steps + 1):
     v_B_tmi = v_B_contam_dir + np.cross(noise, v_B_contam_dir)
     v_B_tmi /= np.linalg.norm(v_B_tmi)
 
+    # Innovation (residual) BEFORE correction: predicted v_B from the current estimate
+    # vs. the actual measurement -- what an FDC residual check would see.
+    resid_clean = np.linalg.norm(v_B_clean - A_of_q(mekf_clean.q) @ v_N)
+    resid_tmi = np.linalg.norm(v_B_tmi - A_of_q(mekf_tmi.q) @ v_N)
+
     mekf_clean.correct(v_B_clean, v_N, sigma_mag)
     mekf_tmi.correct(v_B_tmi, v_N, sigma_mag)
 
@@ -190,6 +197,8 @@ for step in range(1, n_steps + 1):
     nadir_mode_history.append(in_nadir_mode)
     Pdiag_clean_history.append(np.diag(mekf_clean.P).copy())
     Pdiag_tmi_history.append(np.diag(mekf_tmi.P).copy())
+    resid_clean_history.append(resid_clean)
+    resid_tmi_history.append(resid_tmi)
 
 t_history = np.array(t_history)
 err_clean_history = np.degrees(np.array(err_clean_history))
@@ -197,8 +206,10 @@ err_tmi_history = np.degrees(np.array(err_tmi_history))
 diff_history = err_tmi_history - err_clean_history
 trace_P_clean_history = np.degrees(np.sqrt(np.sum(Pdiag_clean_history, axis=1)))
 trace_P_tmi_history = np.degrees(np.sqrt(np.sum(Pdiag_tmi_history, axis=1)))
+resid_clean_history = np.array(resid_clean_history)
+resid_tmi_history = np.array(resid_tmi_history)
 
-fig, axes = plt.subplots(4, 1, figsize=(10, 14), sharex=True)
+fig, axes = plt.subplots(5, 1, figsize=(10, 17), sharex=True)
 labels = ['error about b1', 'error about b2', 'error about b3']
 for ax, hist, title in [
     (axes[0], err_clean_history, "MEKF attitude error, magnetometer WITHOUT TMI disturbance"),
@@ -222,6 +233,15 @@ axes[3].set_ylabel("deg")
 axes[3].set_xlabel("Time (s)")
 axes[3].legend(fontsize=8)
 axes[3].grid(True)
+
+axes[4].plot(t_history, resid_clean_history, label='innovation norm, clean')
+axes[4].plot(t_history, resid_tmi_history, label='innovation norm, with TMI', ls='--')
+axes[4].axvline(NADIR_MODE_START, color='red', ls='--', lw=1, label='Nadir Mode / TMI on')
+axes[4].set_title("Innovation (residual) norm |v_B_meas - v_B_pred| -- what an FDC check would watch")
+axes[4].set_ylabel("unitless (unit-vector residual)")
+axes[4].set_xlabel("Time (s)")
+axes[4].legend(fontsize=8)
+axes[4].grid(True)
 
 plt.tight_layout()
 plt.show()
@@ -249,3 +269,11 @@ print("  Clean: mean=%.4f  std=%.4f" %
       (np.mean(trace_P_clean_history[settle_idx]), np.std(trace_P_clean_history[settle_idx])))
 print("  TMI:   mean=%.4f  std=%.4f" %
       (np.mean(trace_P_tmi_history[settle_idx]), np.std(trace_P_tmi_history[settle_idx])))
+
+print("\nInnovation norm -- pre-Nadir-Mode vs. post-switch steady state (TMI active):")
+print("  Clean: pre mean=%.5f std=%.5f | post mean=%.5f std=%.5f" %
+      (np.mean(resid_clean_history[pre_idx]), np.std(resid_clean_history[pre_idx]),
+       np.mean(resid_clean_history[settle_idx]), np.std(resid_clean_history[settle_idx])))
+print("  TMI:   pre mean=%.5f std=%.5f | post mean=%.5f std=%.5f" %
+      (np.mean(resid_tmi_history[pre_idx]), np.std(resid_tmi_history[pre_idx]),
+       np.mean(resid_tmi_history[settle_idx]), np.std(resid_tmi_history[settle_idx])))
