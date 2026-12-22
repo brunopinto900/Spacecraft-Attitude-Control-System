@@ -21,25 +21,33 @@ the paper (it gives none) -- chosen to be "strong" (several times the TMI amplit
 but brief, consistent with the paper's own framing that uncorrected MTB contamination
 is a short, contained disturbance rather than a persistent one.
 
-Four MEKFs, identical noise draws, same technique as the other magnetometer failure-
+Five MEKFs, identical noise draws, same technique as the other magnetometer failure-
 mode tests:
-  - mekf_clean:        correct() always gets the true (noisy) field direction
-  - mekf_mtb:          correct() gets the contaminated field direction only during the
-                        pulse, no FDC -- the bare worst case
-  - mekf_mtb_fdc:      same contaminated measurement, but a Euclidean-norm 3-sigma
-                        innovation gate (same spirit as TRMM's own FDC check [1, p. 3])
-                        skips correct() -- propagates on gyro alone -- whenever
-                        |y - v_hat| > 3*sqrt(trace(S)), S = H@P@H.T + R recomputed every
-                        step from the filter's own current P.
-  - mekf_mtb_fdc_maha: same contaminated measurement, but gated on the Mahalanobis
-                        distance d^2 = (y-v_hat).T @ inv(S) @ (y-v_hat) instead of the
-                        plain Euclidean norm -- rejects when d^2 > MAHA_THRESHOLD, the
-                        chi-squared(df=3) quantile for a ~3-sigma-equivalent false-alarm
-                        rate (0.27%), i.e. chi2.ppf(0.9973, df=3) ~= 14.16. Unlike the
-                        Euclidean gate, this correctly accounts for S being anisotropic
-                        (H's null space along v_hat means S has different spread in
-                        different directions), so it shouldn't suffer the same false-
-                        rejection-rate blowup.
+  - mekf_clean:          correct() always gets the true (noisy) field direction
+  - mekf_mtb:            correct() gets the contaminated field direction only during the
+                         pulse, no FDC -- the bare worst case
+  - mekf_mtb_fdc:        same contaminated measurement, but a Euclidean-norm 3-sigma
+                         innovation gate (same spirit as TRMM's own FDC check [1, p. 3])
+                         skips correct() -- propagates on gyro alone -- whenever
+                         |y - v_hat| > 3*sqrt(trace(S)), S = H@P@H.T + R recomputed every
+                         step from the filter's own current P.
+  - mekf_mtb_fdc_maha:   same contaminated measurement, but gated on the Mahalanobis
+                         distance d^2 = (y-v_hat).T @ inv(S) @ (y-v_hat) instead of the
+                         plain Euclidean norm -- rejects when d^2 > MAHA_THRESHOLD, the
+                         chi-squared(df=3) quantile for a ~3-sigma-equivalent false-alarm
+                         rate (0.27%), i.e. chi2.ppf(0.9973, df=3) ~= 14.16. Unlike the
+                         Euclidean gate, this correctly accounts for S being anisotropic
+                         (H's null space along v_hat means S has different spread in
+                         different directions), so it shouldn't suffer the same false-
+                         rejection-rate blowup.
+  - mekf_mtb_fdc_inflate: soft gate -- instead of skipping correct() when the Euclidean
+                         gate would reject, it still calls correct(), but with sigma
+                         inflated by the ratio (resid/reject_threshold) when that ratio
+                         exceeds 1 (unchanged otherwise). Unlike hard rejection, P still
+                         gets updated every step -- avoiding the feedback loop where
+                         skipping correct() keeps P (and the next threshold) inflated --
+                         at the cost of letting some of a genuinely bad measurement leak
+                         through with reduced weight rather than zero weight.
 
 Expectation (to be verified): during the pulse, mekf_mtb's error should spike well
 above the ordinary noise floor -- and, unlike the ephemeris-error/TMI cases, this
@@ -122,6 +130,7 @@ mekf_clean = MEKF(q_hat0.copy(), sigma0=0.5 * DEG)
 mekf_mtb = MEKF(q_hat0.copy(), sigma0=0.5 * DEG)
 mekf_mtb_fdc = MEKF(q_hat0.copy(), sigma0=0.5 * DEG)
 mekf_mtb_fdc_maha = MEKF(q_hat0.copy(), sigma0=0.5 * DEG)
+mekf_mtb_fdc_inflate = MEKF(q_hat0.copy(), sigma0=0.5 * DEG)
 
 dt = 5.0
 n_steps = int(2 * period / dt)
@@ -132,12 +141,14 @@ err_clean_history = [error_vector(q_true, mekf_clean.q)]
 err_mtb_history = [error_vector(q_true, mekf_mtb.q)]
 err_mtb_fdc_history = [error_vector(q_true, mekf_mtb_fdc.q)]
 err_mtb_fdc_maha_history = [error_vector(q_true, mekf_mtb_fdc_maha.q)]
+err_mtb_fdc_inflate_history = [error_vector(q_true, mekf_mtb_fdc_inflate.q)]
 resid_clean_history = [0.0]
 resid_mtb_history = [0.0]
 Pdiag_clean_history = [np.diag(mekf_clean.P).copy()]
 Pdiag_mtb_history = [np.diag(mekf_mtb.P).copy()]
 rejected_history = [False]
 rejected_maha_history = [False]
+inflation_history = [1.0]
 
 for step in range(1, n_steps + 1):
     t = step * dt
@@ -149,6 +160,7 @@ for step in range(1, n_steps + 1):
     mekf_mtb.predict(w=w_gyro, dt=dt, sigma_g=sigma_g)
     mekf_mtb_fdc.predict(w=w_gyro, dt=dt, sigma_g=sigma_g)
     mekf_mtb_fdc_maha.predict(w=w_gyro, dt=dt, sigma_g=sigma_g)
+    mekf_mtb_fdc_inflate.predict(w=w_gyro, dt=dt, sigma_g=sigma_g)
 
     B_N = field_vector(t)
     v_N = B_N / np.linalg.norm(B_N)
@@ -197,32 +209,48 @@ for step in range(1, n_steps + 1):
     if not rejected_maha:
         mekf_mtb_fdc_maha.correct(v_B_mtb, v_N, sigma_mag)
 
+    # Soft gate: same trigger as the Euclidean hard gate (resid vs. that filter's own
+    # threshold, recomputed for mekf_mtb_fdc_inflate's own P), but instead of skipping
+    # correct(), inflate sigma by the ratio when it exceeds 1, and always correct().
+    v_B_pred_inflate = A_of_q(mekf_mtb_fdc_inflate.q) @ v_N
+    resid_inflate = np.linalg.norm(v_B_mtb - v_B_pred_inflate)
+    H_inflate = skew(v_B_pred_inflate)
+    S_inflate = H_inflate @ mekf_mtb_fdc_inflate.P @ H_inflate.T + sigma_mag**2 * np.eye(3)
+    threshold_inflate = 3 * np.sqrt(np.trace(S_inflate))
+    inflation_ratio = max(1.0, resid_inflate / threshold_inflate)
+    mekf_mtb_fdc_inflate.correct(v_B_mtb, v_N, sigma_mag * inflation_ratio)
+
     t_history.append(t)
     err_clean_history.append(error_vector(q_true, mekf_clean.q))
     err_mtb_history.append(error_vector(q_true, mekf_mtb.q))
     err_mtb_fdc_history.append(error_vector(q_true, mekf_mtb_fdc.q))
     err_mtb_fdc_maha_history.append(error_vector(q_true, mekf_mtb_fdc_maha.q))
+    err_mtb_fdc_inflate_history.append(error_vector(q_true, mekf_mtb_fdc_inflate.q))
     resid_clean_history.append(resid_clean)
     resid_mtb_history.append(resid_mtb)
     Pdiag_clean_history.append(np.diag(mekf_clean.P).copy())
     Pdiag_mtb_history.append(np.diag(mekf_mtb.P).copy())
     rejected_history.append(rejected)
     rejected_maha_history.append(rejected_maha)
+    inflation_history.append(inflation_ratio)
 
 t_history = np.array(t_history)
 err_clean_history = np.degrees(np.array(err_clean_history))
 err_mtb_history = np.degrees(np.array(err_mtb_history))
 err_mtb_fdc_history = np.degrees(np.array(err_mtb_fdc_history))
 err_mtb_fdc_maha_history = np.degrees(np.array(err_mtb_fdc_maha_history))
+err_mtb_fdc_inflate_history = np.degrees(np.array(err_mtb_fdc_inflate_history))
 diff_history = err_mtb_history - err_clean_history
 diff_fdc_history = err_mtb_fdc_history - err_clean_history
 diff_fdc_maha_history = err_mtb_fdc_maha_history - err_clean_history
+diff_fdc_inflate_history = err_mtb_fdc_inflate_history - err_clean_history
 resid_clean_history = np.array(resid_clean_history)
 resid_mtb_history = np.array(resid_mtb_history)
 trace_P_clean_history = np.degrees(np.sqrt(np.sum(Pdiag_clean_history, axis=1)))
 trace_P_mtb_history = np.degrees(np.sqrt(np.sum(Pdiag_mtb_history, axis=1)))
 rejected_history = np.array(rejected_history)
 rejected_maha_history = np.array(rejected_maha_history)
+inflation_history = np.array(inflation_history)
 
 fig, axes = plt.subplots(5, 1, figsize=(10, 17), sharex=True)
 labels = ['error about b1', 'error about b2', 'error about b3']
@@ -243,7 +271,8 @@ for ax, hist, title in [
 for i in range(3):
     axes[2].plot(t_history, diff_fdc_history[:, i], ls=':', label=labels[i] + ' (Euclidean 3σ FDC)')
     axes[2].plot(t_history, diff_fdc_maha_history[:, i], ls='-.', label=labels[i] + ' (Mahalanobis FDC)')
-axes[2].legend(fontsize=7)
+    axes[2].plot(t_history, diff_fdc_inflate_history[:, i], ls=(0, (1, 1)), label=labels[i] + ' (R-inflation)')
+axes[2].legend(fontsize=6)
 
 axes[3].plot(t_history, resid_clean_history, label='innovation norm, clean')
 axes[3].plot(t_history, resid_mtb_history, label='innovation norm, with MTB', ls='--')
@@ -280,9 +309,11 @@ print("  Clean:                  mean b1=%.4f b2=%.4f b3=%.4f" % tuple(np.mean(e
 print("  MTB, no FDC:            mean b1=%.4f b2=%.4f b3=%.4f" % tuple(np.mean(err_mtb_history[pulse_idx], axis=0)))
 print("  MTB, Euclidean 3σ FDC:  mean b1=%.4f b2=%.4f b3=%.4f" % tuple(np.mean(err_mtb_fdc_history[pulse_idx], axis=0)))
 print("  MTB, Mahalanobis FDC:   mean b1=%.4f b2=%.4f b3=%.4f" % tuple(np.mean(err_mtb_fdc_maha_history[pulse_idx], axis=0)))
+print("  MTB, R-inflation (soft gate): mean b1=%.4f b2=%.4f b3=%.4f" % tuple(np.mean(err_mtb_fdc_inflate_history[pulse_idx], axis=0)))
 print("  Diff (no FDC - clean):           mean b1=%.4f b2=%.4f b3=%.4f" % tuple(np.mean(diff_history[pulse_idx], axis=0)))
 print("  Diff (Euclidean 3σ FDC - clean): mean b1=%.4f b2=%.4f b3=%.4f" % tuple(np.mean(diff_fdc_history[pulse_idx], axis=0)))
 print("  Diff (Mahalanobis FDC - clean):  mean b1=%.4f b2=%.4f b3=%.4f" % tuple(np.mean(diff_fdc_maha_history[pulse_idx], axis=0)))
+print("  Diff (R-inflation - clean):      mean b1=%.4f b2=%.4f b3=%.4f" % tuple(np.mean(diff_fdc_inflate_history[pulse_idx], axis=0)))
 
 n_pulse_steps = np.sum(pulse_idx)
 n_rejected = np.sum(rejected_history[pulse_idx])
@@ -295,6 +326,14 @@ print("\nEuclidean 3σ FDC gate (dynamic, from S=H*P*H.T+R each step): rejected 
 print("Mahalanobis FDC gate (d^2 > %.4f, chi2 df=3): rejected %d/%d steps during the pulse, "
       "%d/%d false rejections outside it" %
       (MAHA_THRESHOLD, n_rejected_maha, n_pulse_steps, n_false_rejections_maha, np.sum(quiet_idx)))
+
+n_inflated_pulse = np.sum(inflation_history[pulse_idx] > 1.0)
+n_inflated_quiet = np.sum(inflation_history[quiet_idx] > 1.0)
+print("R-inflation soft gate: inflated sigma on %d/%d steps during the pulse (mean ratio=%.2f), "
+      "%d/%d steps outside it (mean ratio when inflated=%.2f)" %
+      (n_inflated_pulse, n_pulse_steps, np.mean(inflation_history[pulse_idx]),
+       n_inflated_quiet, np.sum(quiet_idx),
+       np.mean(inflation_history[quiet_idx][inflation_history[quiet_idx] > 1.0]) if n_inflated_quiet > 0 else 1.0))
 
 print("\nInnovation norm -- quiet baseline vs. during the firing pulse:")
 print("  Clean: quiet mean=%.5f std=%.5f | during-pulse mean=%.5f std=%.5f" %
