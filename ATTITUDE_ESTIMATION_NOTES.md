@@ -306,6 +306,29 @@ Both filters are fed identical gyro/measurement noise draws, so the two rows dif
 
 Diff (TMI − clean) mean `b1=-0.06° b2=0.07° b3=0.34°`, std `b1=0.16° b2=0.07° b3=0.60°` — a mixed signature (not cleanly bias- or variance-dominated), consistent with a disturbance whose period isn't phase-locked to the 5s correction cadence. `sqrt(trace P)` steady state: clean `2.2812°` vs. with-TMI `2.2688°` — see the `P`-blindness table above. Innovation norm, same settled window: clean `mean=0.0125, std=0.0064` (3σ≈0.032) vs. with-TMI `mean=0.0192, std=0.0093` — elevated on average, but still inside the clean filter's normal 3σ band, i.e. no single-sample outlier for a residual check to catch, consistent with a variance-like (not bias-like, not spike-like) failure signature.
 
+**NIS, pre-Nadir-Mode vs. post-switch steady state:**
+
+```
+Clean: pre mean=2.400 | post mean=2.014
+TMI:   pre mean=2.400 | post mean=4.620
+```
+
+A modest but real elevation (`4.62` vs. clean's `2.01`, ≈2.3x) — far smaller than MTB's `31.5` during its pulse, but a genuine, measurable inconsistency that confirms the earlier small-persistent-mean-riding-on-large-variance picture numerically, not just by inference from the residual staying inside the 3σ band.
+
+**Correction: an innovation/residual gate is NOT entirely unable to help here — testing it directly overturns part of the earlier claim.** The same 3 FDC variants built for MTB/glint (Euclidean 3σ, Mahalanobis, R-inflation) were added to this test and run against TMI's disturbance directly, rather than just inferring "won't help" from the residual-vs-3σ-band comparison above. Post-switch steady-state diff from clean, ranked:
+
+```
+#1 R-inflation (NIS-driven, ratio=max(1, NIS/3))  ||diff||=0.133°
+#2 Euclidean 3σ FDC                                ||diff||=0.195°
+#3 R-inflation (Euclidean-driven, 2σ trigger)       ||diff||=0.243°
+#4 no FDC                                           ||diff||=0.351°
+#5 Mahalanobis FDC                                  ||diff||=0.444°
+```
+
+The Euclidean hard gate rejects only `2/1636` post-switch steps — confirming there's almost never a genuine outlier to catch — yet those 2 rare triggers still cut the diff by ≈44% (`0.351°→0.195°`). Not literally "not fixable," just far weaker than MTB/glint's gate (which cut error by 75-85% there). The real finding is the **ranking flip**: a fourth distinct FDC design — inflating `R` in direct proportion to NIS's excess over its expected value `df=3` (`ratio = max(1, NIS/3)`, `sigma` scaled by `√ratio` since `R=sigma²`) — wins here, beating the Euclidean gate for the first time across any failure mode tested this session. It triggers on `861/1636` steps (mean ratio `2.43×`) — far more often than the Euclidean-driven soft gate (`142/1636`, ratio `1.13×`) or the hard gate's rare `2/1636` — because it doesn't wait for a rare large outlier, it reacts proportionally every single time NIS is even mildly above 3.
+
+**The general lesson: which FDC design wins depends on the disturbance's own shape, not just its presence.** MTB and glint are **rare-and-large** — a hard gate tuned to flag rare big outliers is exactly the right tool, and NIS-proportional inflation would react to barely anything (since most steps sit near the expected NIS). TMI (at a non-phase-locked `dt`) is **persistent-and-mild** — almost never big enough to be a rare outlier, but consistently, slightly inconsistent every single step — which is exactly the shape a continuously-reactive, NIS-proportional response is built for, and exactly the shape a rare-outlier gate is blind to by design. Same chi-squared/NIS machinery, two very different disturbance shapes, two different winning FDC designs — "which gate is best" isn't a fixed ranking, it's a function of the failure mode's own statistical signature.
+
 **`magnetometer_mtb_contamination_test.py`** (magnetometer, static spacecraft, same noise as above, 2 orbits, a single 30s, 2500 nT fixed-direction contamination pulse about `(1,1,1)/√3` starting at 60% of the orbit — magnitude/duration/timing not from the paper, which gives none, only that the failure is "short, strong, and time-localized" relative to the persistent calibration-bias and ephemeris-error cases [1, p. 5]): outside the firing window, both filters sit at the ordinary noise floor (clean vs. with-MTB mean `|error|` within ~0.03-0.05° of each other on all 3 axes). **Window: mean attitude error during the 30s firing pulse itself** (`pulse_idx`, ~6 correction cycles — the disturbed steady state here, since outside the pulse both filters reconverge to the same floor):
 
 | Rank | | b1 | b2 | b3 | Diff from clean (b1,b2,b3) | ‖diff‖ |
@@ -325,6 +348,16 @@ Diff (MTB, no FDC − clean) mean `b1=-1.81° b2=1.15° b3=2.68°`, then decays 
 
 `sqrt(trace P)` tells the opposite story for the no-FDC filter: quiet `mean=1.847°` vs. during-pulse `mean=1.809°` — essentially unchanged (if anything, slightly *lower*, an artifact of the correction gain, not improved accuracy) — the filter's own reported confidence stays completely blind to the pulse even as the actual error and the innovation both spike, the same `P`-blindness pattern as the ephemeris-error and TMI cases, just with a detectable innovation this time instead of an undetectable one.
 
+**NIS (`d² = innovation.T·S⁻¹·innovation`, expect ≈3.0 for a chi-squared(df=3)-consistent filter), quiet vs. during the pulse:**
+
+```
+Clean (no disturbance, sanity check): quiet mean=1.962 | during-pulse mean=3.611
+MTB, no FDC (always corrects):        quiet mean=2.006 | during-pulse mean=31.493
+MTB, Mahalanobis FDC (pre-gate, every step): quiet mean=6.567 | during-pulse mean=68.254
+```
+
+Two things this adds beyond the innovation-norm result above. First, even the clean baseline sits at `1.96`, not exactly `3.0` — a small, real Q/R-tuning imperfection (mildly underconfident filter), present even with no disturbance at all. Second, the Mahalanobis-gated filter's *quiet* NIS (`6.57`) is more than triple the clean baseline's `2.0`, even outside the pulse where nothing is actively wrong — this is the first hard numeric confirmation of the feedback-loop mechanism already hypothesized below (a false rejection skips `correct()`, `P` stays inflated, which keeps NIS chronically elevated long after the rejection itself).
+
 **Mini report — Euclidean vs. Mahalanobis innovation checks, and why 3σ was the wrong tool for this job.**
 
 - **What's being tested.** The innovation (the term used here in the standard Kalman-filter sense) is `y - v_hat`: the actual measurement minus what the filter currently predicts it should be. An FDC residual check asks whether this vector is "too big" to be explained by normal noise, and rejects the measurement (coasts on gyro alone) if so — the same idea as TRMM's own residual-tolerance test [1, p. 3].
@@ -342,7 +375,7 @@ All documented/modeled failure modes in one table. "Classification" is bias/vari
 |---|---|---|---|---|---|
 | FOV-edge glint spike | Sun sensor | ~2x/orbit, terminator crossing | BIAS (active window) | Real mechanism; 1.5° magnitude invented | Euclidean 3σ gate (best of 3). Diff 0.91°→0.55° |
 | Torquer-bar (MTB) contamination | Magnetometer | MTB firing windows | BIAS (pulse, decays after) | Real mechanism; 30s/2500nT invented | Euclidean 3σ gate (best of 3). Diff 3.43°→0.86° |
-| Unmodeled TMI instrument field | Magnetometer | Continuous, TMI powered | BOTH, dt-dependent | Real instrument/spin rate (31rpm); amplitude invented | No gate works — residual stays inside 3σ band at default dt |
+| Unmodeled TMI instrument field | Magnetometer | Continuous, TMI powered | BOTH, dt-dependent | Real instrument/spin rate (31rpm); amplitude invented | NIS-driven R-inflation wins (diff 0.351°→0.133°); Euclidean gate helps weakly (→0.195°, only 2/1636 rejections); Mahalanobis worst |
 | Alignment-matrix bias (orthogonality bug) | Magnetometer | Continuous/persistent | BIAS (clean, constant) | Actual TRMM bug, ran ~3 months | Not implemented. Real fix: ground recalibration + uplinked table |
 | Ephemeris/position error (magnetic) | Magnetometer | Grows between uploads, worse after burns | BIAS (clean, flat) | Directly documented, 50km threshold | Not implemented. `sqrt(P_ii)` identical to clean — filter can't tell |
 | Along-track ephemeris error → pitch | Earth sensor reference | Grows between uploads, worse after burns | BIAS (same mechanism, concentrated on pitch) | Documented OD/navigation issue | Skipped — redundant with magnetic case. Interesting wrinkle: FDC could reject the *good* correction at an upload |
