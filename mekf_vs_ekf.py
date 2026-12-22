@@ -168,6 +168,70 @@ class MEKF:
         return (self.P + self.P.T) / 2
 
 
+class MEKFBias:
+    """MEKF with gyro-drift-bias as an estimated state, x = [dtheta(3), db(3)] -- the
+    standard formulation (Crassidis & Markley [2], Ch. 7; same structure TRMM's real
+    filter uses, estimating attitude AND gyro drift bias jointly). The plain MEKF class
+    above has no bias state at all; this exists specifically to let a disturbance's
+    effect on the BIAS estimate be modeled and tested directly, not just inferred.
+
+    Dynamics: dtheta_dot = -[w x] dtheta - db - eta_v, db_dot = eta_u (eta_v: gyro angle
+    random walk, eta_u: gyro bias rate random walk). w used for propagation is the
+    bias-corrected rate w_meas - b_hat, so the bias estimate directly affects how the
+    attitude itself is propagated -- this is what lets a bad correction "leak" into the
+    bias estimate and then bias the attitude propagation long after the bad measurement
+    is gone, unlike the plain MEKF where a bad correction's effect is confined to that
+    one correction's dtheta injection.
+
+    Phi12 = -dt*I is a first-order (small w*dt) approximation of the exact integral of
+    Phi_rot(w, tau) over [0, dt] -- exact in the small-angle limit, and this project's
+    w*dt is always tiny (~1e-4 rad per step), so the approximation error is negligible
+    here. Q is the standard closed-form discretization for a 2-state (angle,rate-bias)
+    random-walk pair (Crassidis & Markley [2], Ch. 7).
+    """
+    def __init__(self, q0, sigma0, sigma_b0=0.0):
+        self.q = q0.copy()
+        self.b = np.zeros(3)
+        self.P = np.zeros((6, 6))
+        self.P[:3, :3] = sigma0**2 * np.eye(3)
+        self.P[3:, 3:] = sigma_b0**2 * np.eye(3)
+
+    def predict(self, w_meas, dt, sigma_v, sigma_u):
+        w_hat = w_meas - self.b
+        self.q = transition(w_hat, dt) @ self.q
+        self.q /= np.linalg.norm(self.q)
+
+        Phi = np.zeros((6, 6))
+        Phi[:3, :3] = Phi_rot(w_hat, dt)
+        Phi[:3, 3:] = -dt * np.eye(3)
+        Phi[3:, 3:] = np.eye(3)
+
+        Q = np.zeros((6, 6))
+        Q[:3, :3] = (sigma_v**2 * dt + sigma_u**2 * dt**3 / 3) * np.eye(3)
+        Q[:3, 3:] = Q[3:, :3] = -(sigma_u**2 * dt**2 / 2) * np.eye(3)
+        Q[3:, 3:] = sigma_u**2 * dt * np.eye(3)
+
+        self.P = Phi @ self.P @ Phi.T + Q
+
+    def correct(self, y, v_N, sigma):
+        v_hat = A_of_q(self.q) @ v_N
+        H = np.zeros((3, 6))
+        H[:, :3] = skew(v_hat)  # bias doesn't directly affect a vector measurement
+        R = sigma**2 * np.eye(3)
+        S = H @ self.P @ H.T + R
+        K = self.P @ H.T @ np.linalg.inv(S)
+        dx = K @ (y - v_hat)
+        dtheta, db = dx[:3], dx[3:]
+        self.q = quat_mul(delta_q(dtheta), self.q)
+        self.q /= np.linalg.norm(self.q)
+        self.b = self.b + db
+        IKH = np.eye(6) - K @ H
+        self.P = IKH @ self.P @ IKH.T + K @ R @ K.T
+
+    def P_theta(self):
+        return (self.P[:3, :3] + self.P[:3, :3].T) / 2
+
+
 # ----------------------------------------------------------------------------
 # checks
 # ----------------------------------------------------------------------------

@@ -130,6 +130,24 @@ The reason is structural, not coincidental: `P` is propagated and updated purely
 
 *Why the paper reports gyro bias oscillating, not just attitude error* [1, p. 6]: TRMM's real filter carries a gyro-drift-bias state alongside attitude, and `P`'s off-diagonal terms correlate the two (attitude error integrates bias every propagation step). A single bad glint correction can't be cleanly attributed to "attitude is wrong" vs. "bias is wrong" in the moment, so the Kalman gain nudges *both* — not because the true bias changed, but because the estimate gets misattributed. Since glint recurs at the same orbital phase every orbit, the bias estimate gets kicked the same way each cycle and relaxes back in between — periodic kick + relaxation = oscillation at orbit period. This project's own `MEKF` has no bias state at all (`P` is attitude-only, 3×3), so this specific leak isn't reproducible here — but the fix is identical either way: reject the whole measurement via a residual/innovation gate (exactly what `sun_sensor_fov_edge_glint_test.py` tests) so nothing, attitude or bias, gets updated from a bad reading to begin with.
 
+**Introducing a real bias-estimating filter (`MEKFBias` in `mekf_vs_ekf.py`, `sun_sensor_fov_edge_glint_bias_test.py`).** Added a second MEKF variant with `x=[δθ, Δb]` (6-state, Crassidis & Markley [2] Ch. 7 formulation) specifically to stop discussing the bias-leak mechanism conceptually and actually measure it — the plain `MEKF` has no bias state at all, so it structurally could never reproduce it. A true (unknown-to-the-filter) constant gyro bias is injected so there's something real to estimate; same five-filter comparison as the plain-MEKF glint test (clean / no-FDC / Euclidean 3σ / Mahalanobis / R-inflation 2σ), same glint geometry (1.5°, 10s).
+
+*Two bugs caught and fixed before the result was trustworthy, both worth keeping in mind for any future bias-state work:*
+1. **Inconsistent initialization.** Constructing the filters with the class default `sigma_b0=0.0` tells the filter it's *certain* the bias is exactly zero despite the true bias being nonzero. Verified consequence: the Kalman gain can barely touch a bias state `P` claims is already known perfectly, so the filter can only compensate the real bias through continuous attitude-only correction — fine for the ungated filters, but catastrophic once a hard FDC gate is added (next bug). Fixed by giving `sigma_b0` a realistic nonzero prior (`0.001 rad/s`, same order as the injected true bias).
+2. **FDC gate active during initial convergence.** Every test in this project injects a large (10°) initial attitude error on purpose, relying on `correct()` running freely for the first few cycles to converge it down. With a hard gate active from step 1, that very first large residual — a byproduct of the initial offset, not a real fault — gets rejected by a gate sized for *steady-state* noise, permanently locking the filter out of ever correcting again (verified: both hard gates rejected essentially 100% of the *entire* 2-orbit run, not just the glint spike, with attitude error diverging to tens of degrees — nothing to do with glint). Fixed by disarming the FDC gates until `t > 0.1·period`, mirroring how a real FDC system doesn't arm during initial acquisition either.
+
+*Results* — attitude error diff from clean during the spike, and bias-estimate error diff from clean 300s after the spike ends (deg/hr, checking whether the leak persists past the event itself):
+
+| Variant | Attitude diff during spike (b1,b2,b3) | ‖diff‖ | Bias diff 300s after (b1,b2,b3, deg/hr) | ‖diff‖ |
+|---|---|---:|---|---:|
+| Euclidean 3σ / Mahalanobis FDC (tied) | 0.27°, -0.10°, 0.27° | 0.40° | -0.02, 0.46, 0.06 | 0.47 |
+| R-inflation (2σ) | 0.47°, -0.21°, 0.41° | 0.66° | 0.03, -0.72, 0.01 | 0.72 |
+| No FDC | 0.69°, -0.92°, 0.56° | 1.28° | 0.10, -2.51, -0.06 | 2.51 |
+
+Same ranking in both columns (hard gates > soft gate > no FDC), and the bias leak genuinely **persists** past the spike itself for the ungated and soft-gated cases (this is the direct, measured version of "the spike leaves a dent in the bias estimate," not just an inferred claim) — confirming the mechanism described above is real and testable, not just plausible-sounding. The two gates tie here because the sun sensor is a 2-observable-axis measurement with only `n=2` disturbed samples — not enough steps to separate Euclidean from Mahalanobis behavior the way the MTB test's longer pulse did.
+
+*Caveat on b2.* As in the plain-MEKF glint test, b2 (sun-aligned, permanently unobservable to this sensor) dominates the raw magnitude of every row (attitude swinging roughly ±10° and bias error sitting around ~390 deg/hr regardless of variant) — this is the already-established unbounded random-walk behavior on this sensor's permanent null axis, now doubled (attitude *and* bias both random-walk unchecked there, with bias error itself feeding into attitude error integration). The comparison that actually isolates glint's effect is the *diff from clean* column, where the pattern is consistent and clean on all three axes, not the raw magnitudes.
+
 *Results.* Same five-filter comparison as the MTB test (clean / no-FDC / Euclidean 3σ FDC / Mahalanobis FDC / R-inflation soft gate, 2σ trigger), spike duration 10s (2 correction cycles — a brief spike, not a sustained pulse like the MTB firing window), static spacecraft, `σ_g=1e-3 rad/√s`, `σ_sun=0.2°`:
 
 | Rank | | b1 | b2 (sun-aligned, unobservable) | b3 | Diff from clean | ‖diff‖ |
@@ -162,6 +180,7 @@ Numbers actually produced by running each test script, not just the mechanism de
 | `magnetometer/magnetometer_tmi_disturbance_test.py` | `python3 magnetometer/magnetometer_tmi_disturbance_test.py` |
 | `magnetometer/magnetometer_mtb_contamination_test.py` | `python3 magnetometer/magnetometer_mtb_contamination_test.py` |
 | `sun_sensor/sun_sensor_fov_edge_glint_test.py` | `python3 sun_sensor/sun_sensor_fov_edge_glint_test.py` |
+| `sun_sensor/sun_sensor_fov_edge_glint_bias_test.py` | `python3 sun_sensor/sun_sensor_fov_edge_glint_bias_test.py` |
 
 Sensor-model-only demos (no MEKF, just the sensor/ephemeris model itself, referenced in Onboard Sensors above): `python3 sun_sensor/sun_sensor_model.py`, `python3 magnetometer/magnetometer_model.py`.
 

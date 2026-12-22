@@ -78,7 +78,7 @@ GLINT_ANGLE = 1.5 * DEG  # sized to match the paper's loosest DSS residual toler
 # (1,1,1)/sqrt(3) first) under-delivers -- verified: that choice only achieved ~1.22deg
 # of the intended 1.5deg, exactly sin(54.7deg)=0.816 of it, consistent with the angle
 # between (1,1,1)/sqrt(3) and (0,1,0).
-GLINT_AXIS = np.array([1.0, 0.0, 1.0]) / np.sqrt(2)
+GLINT_AXIS = np.array([1.0, 0.0, 1.0]) / np.sqrt(2) # Perpendicular to v_N_sun = (0,1,0)
 
 def glint_disturbance(t):
     """Wrong-rotation vector (not a field contamination) -- see docstring for why."""
