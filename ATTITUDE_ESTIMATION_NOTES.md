@@ -138,11 +138,15 @@ The reason is structural, not coincidental: `P` is propagated and updated purely
 
 *Results* — attitude error diff from clean during the spike, and bias-estimate error diff from clean 300s after the spike ends (deg/hr, checking whether the leak persists past the event itself):
 
-| Variant | Attitude diff during spike (b1,b2,b3) | ‖diff‖ | Bias diff 300s after (b1,b2,b3, deg/hr) | ‖diff‖ |
-|---|---|---:|---|---:|
-| Euclidean 3σ / Mahalanobis FDC (tied) | 0.27°, -0.10°, 0.27° | 0.40° | -0.02, 0.46, 0.06 | 0.47 |
-| R-inflation (2σ) | 0.47°, -0.21°, 0.41° | 0.66° | 0.03, -0.72, 0.01 | 0.72 |
-| No FDC | 0.69°, -0.92°, 0.56° | 1.28° | 0.10, -2.51, -0.06 | 2.51 |
+| Variant | Attitude (b1,b2,b3) | Diff from clean | ‖diff‖ | Bias error (b1,b2,b3, deg/hr) | Diff from clean | ‖diff‖ |
+|---|---|---|---:|---|---|---:|
+| True | 0.00°, 0.00°, 0.00° | — | — | 0, 0, 0 | — | — |
+| Clean (no glint) | 0.16°, -10.98°, -0.07° | — | — | -1.12, 394.94, 3.46 | — | — |
+| Euclidean 3σ / Mahalanobis FDC (tied) | 0.44°, -11.09°, 0.20° | 0.27°, -0.10°, 0.27° | 0.40° | -1.14, 395.41, 3.52 | -0.02, 0.46, 0.06 | 0.47 |
+| R-inflation (2σ) | 0.64°, -11.20°, 0.34° | 0.47°, -0.21°, 0.41° | 0.66° | -1.09, 394.23, 3.47 | 0.03, -0.72, 0.01 | 0.72 |
+| No FDC | 0.85°, -11.90°, 0.49° | 0.69°, -0.92°, 0.56° | 1.28° | -1.02, 392.43, 3.40 | 0.10, -2.51, -0.06 | 2.51 |
+
+(Attitude rows are during the spike; bias rows are 300s after the spike ends, checking whether the leak persists past the event itself. "Clean" and "True" rows are the same baseline used to compute every diff in the two diff columns — True is trivially zero since both quantities are already defined as errors relative to truth; Clean is what the filter reports with no glint disturbance at all, i.e. the ordinary noise/null-axis-random-walk floor the glint's effect has to be measured against.)
 
 Same ranking in both columns (hard gates > soft gate > no FDC), and the bias leak genuinely **persists** past the spike itself for the ungated and soft-gated cases (this is the direct, measured version of "the spike leaves a dent in the bias estimate," not just an inferred claim) — confirming the mechanism described above is real and testable, not just plausible-sounding. The two gates tie here because the sun sensor is a 2-observable-axis measurement with only `n=2` disturbed samples — not enough steps to separate Euclidean from Mahalanobis behavior the way the MTB test's longer pulse did.
 
