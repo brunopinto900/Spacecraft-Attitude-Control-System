@@ -233,3 +233,52 @@ print("\nMean/std diagnostic (sampled at the filter's own dt=%.1fs, over the rea
 for name, seq in signals.items():
     print("  %-38s mean=%9.3f  std=%8.3f  mean/std=%7.4f" %
           (name, np.mean(seq), np.std(seq), np.mean(seq) / np.std(seq) if np.std(seq) > 0 else float('inf')))
+
+
+# ----------------------------------------------------------------------------
+# Windowed mean/std -- the whole-run mean/std above dilutes a brief pulse against a
+# long quiet baseline (e.g. glint: mean=0.001, std=0.045 -- looks "variance-like" purely
+# because it's zero 99.8% of the run, not because it's actually noisy). Chopping the run
+# into windows and computing mean/std PER WINDOW avoids that: a pulse shows up as one
+# window at full amplitude with std~0 (bias, at full strength, no dilution) surrounded by
+# windows that are exactly (0, 0) -- no cross-contamination between "on" and "off". A
+# continuous/periodic signal like TMI instead shows a NONZERO mean in every window,
+# oscillating window-to-window depending on which phase of the cycle each window samples.
+# Window size = each pulse's own active duration (MTB=30s, glint=10s); TMI uses the same
+# 30s window as MTB purely so the two are directly comparable side by side.
+# ----------------------------------------------------------------------------
+def windowed_stats(seq, dt, window_sec):
+    win_samples = max(1, int(round(window_sec / dt)))
+    n_windows = len(seq) // win_samples
+    chunks = seq[:n_windows * win_samples].reshape(n_windows, win_samples)
+    t_centers = (np.arange(n_windows) + 0.5) * win_samples * dt
+    return t_centers, chunks.mean(axis=1), chunks.std(axis=1)
+
+window_specs = {
+    'TMI, default dt=5s': (tmi_default_seq, 30.0),
+    'TMI, phase-locked dt=1.935s': (tmi_locked_seq, 30.0),
+    'MTB pulse (window=pulse duration)': (mtb_seq, MTB_REAL_PULSE_DURATION),
+    'Glint pulse (window=pulse duration)': (glint_seq, GLINT_REAL_PULSE_DURATION),
+}
+
+fig3, axes3 = plt.subplots(len(window_specs), 1, figsize=(9, 14))
+for ax, (name, (seq, win_sec)), color in zip(axes3, window_specs.items(), colors):
+    t_c, win_mean, win_std = windowed_stats(seq, dt_filter, win_sec)
+    ax.errorbar(t_c, win_mean, yerr=win_std, fmt='o-', color=color, ms=3, capsize=2)
+    ax.axhline(0, color='k', lw=0.5)
+    ax.set_title("%s -- per-window mean +/- std (window=%.0fs)" % (name, win_sec))
+    ax.set_ylabel("Window mean")
+    ax.grid(True)
+axes3[-1].set_xlabel("Elapsed time (s)")
+plt.tight_layout()
+plt.show()
+
+print("\nWindowed mean/std diagnostic (per-window, NOT diluted against the whole run):")
+for name, (seq, win_sec) in window_specs.items():
+    t_c, win_mean, win_std = windowed_stats(seq, dt_filter, win_sec)
+    peak = np.argmax(np.abs(win_mean))
+    print("  %-38s %d windows -- most active window: mean=%9.3f std=%7.3f (t=%.0fs); "
+          "all other windows mean range [%.3f, %.3f]" %
+          (name, len(win_mean), win_mean[peak], win_std[peak], t_c[peak],
+           np.delete(win_mean, peak).min() if len(win_mean) > 1 else 0.0,
+           np.delete(win_mean, peak).max() if len(win_mean) > 1 else 0.0))
