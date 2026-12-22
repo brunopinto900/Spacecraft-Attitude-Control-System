@@ -166,3 +166,70 @@ print("\nMTB pulse: autocorrelation drops to 0.5 at lag=%.2fs (pulse duration=%.
 half_idx_g = np.argmin(np.abs(ac_glint - 0.5))
 print("Glint pulse: autocorrelation drops to 0.5 at lag=%.2fs (pulse duration=%.0fs)" %
       (half_idx_g * dt_glint, GLINT_PULSE_DURATION))
+
+
+# ----------------------------------------------------------------------------
+# Mean/std diagnostic -- per the design-notes discussion, a single autocorrelation
+# value at lag=dt is NOT a reliable bias-vs-variance predictor (checked: TMI's source
+# has rho=-0.82 at lag=5s, strongly non-zero, yet behaves as VARIANCE once filtered).
+# The test that actually predicts it: sample the source at the filter's real dt, over
+# the real run length, and look at the RUNNING (cumulative) mean -- same style as the
+# autocorrelation-vs-lag plots above, but x-axis is elapsed samples instead of lag.
+# Converges to ~0 -> variance; converges to a nonzero plateau -> bias.
+# ----------------------------------------------------------------------------
+from config import mu, r_LEO
+
+dt_filter = 5.0
+theta_dot = np.sqrt(mu / r_LEO**3)
+period = 2 * np.pi / theta_dot
+n_steps = int(2 * period / dt_filter)  # same as the actual 2-orbit MEKF test runs
+
+def running_mean(x):
+    return np.cumsum(x) / np.arange(1, len(x) + 1)
+
+# TMI at the two dt's already discussed -- continuous disturbance, every sample "active".
+t_tmi_default = np.arange(n_steps) * dt_filter
+tmi_default_seq = tmi_disturbance_b2(t_tmi_default)
+tmi_locked_seq = tmi_disturbance_b2(np.arange(n_steps) * TMI_PERIOD)
+
+# MTB and glint pulses, sampled at dt_filter over the SAME pulse timing/duration used in
+# their actual tests (magnetometer_mtb_contamination_test.py / sun_sensor_fov_edge_glint_test.py),
+# most of the run quiet (0) with one short active window -- shows the running mean step
+# up during the pulse, then get diluted back toward 0 as the quiet tail accumulates.
+MTB_REAL_PULSE_START = 0.6 * period
+MTB_REAL_PULSE_DURATION = 30.0
+t_mtb_seq = np.arange(n_steps) * dt_filter
+mtb_seq = np.array([mtb_disturbance_mag(t, MTB_REAL_PULSE_START, MTB_REAL_PULSE_DURATION)
+                     for t in t_mtb_seq])
+
+GLINT_REAL_PULSE_START = 0.6 * period
+GLINT_REAL_PULSE_DURATION = 10.0
+glint_seq = np.array([mtb_disturbance_mag(t, GLINT_REAL_PULSE_START, GLINT_REAL_PULSE_DURATION, delta_B=1.5)
+                       for t in t_mtb_seq])
+
+signals = {
+    'TMI, default dt=5s (variance)': tmi_default_seq,
+    'TMI, phase-locked dt=1.935s (bias)': tmi_locked_seq,
+    'MTB pulse, dt=5s over full run': mtb_seq,
+    'Glint pulse, dt=5s over full run': glint_seq,
+}
+
+fig2, axes2 = plt.subplots(len(signals), 1, figsize=(9, 14))
+colors = ['tab:red', 'tab:red', 'tab:orange', 'tab:green']
+for ax, (name, seq), color in zip(axes2, signals.items(), colors):
+    rm = running_mean(seq)
+    t_axis = np.arange(len(seq)) * dt_filter
+    ax.plot(t_axis, rm, color=color)
+    ax.axhline(0, color='k', lw=0.5)
+    ax.set_title("%s -- running mean (final=%.2f, std=%.2f)" % (name, np.mean(seq), np.std(seq)))
+    ax.set_ylabel("Running mean")
+    ax.grid(True)
+axes2[-1].set_xlabel("Elapsed time (s)")
+plt.tight_layout()
+plt.show()
+
+print("\nMean/std diagnostic (sampled at the filter's own dt=%.1fs, over the real %d-step run):" %
+      (dt_filter, n_steps))
+for name, seq in signals.items():
+    print("  %-38s mean=%9.3f  std=%8.3f  mean/std=%7.4f" %
+          (name, np.mean(seq), np.std(seq), np.mean(seq) / np.std(seq) if np.std(seq) > 0 else float('inf')))
