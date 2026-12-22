@@ -282,3 +282,53 @@ for name, (seq, win_sec) in window_specs.items():
           (name, len(win_mean), win_mean[peak], win_std[peak], t_c[peak],
            np.delete(win_mean, peak).min() if len(win_mean) > 1 else 0.0,
            np.delete(win_mean, peak).max() if len(win_mean) > 1 else 0.0))
+
+
+# ----------------------------------------------------------------------------
+# Bias vs. variance vs. BOTH classification, per window -- a bare (mean, std) pair
+# doesn't say which regime a window is in; the two numbers have to be compared to each
+# other. ratio = |mean| / std within that same window:
+#   ratio >= BIAS_THRESH  -> bias-dominated   (consistent offset, little scatter)
+#   ratio <= VAR_THRESH   -> variance-dominated (scatter swamps any net offset)
+#   otherwise             -> BOTH             (a real offset riding on real noise)
+# std == 0 (a perfectly clean on/off pulse, no measurement noise mixed in) is bias by
+# definition whenever the mean is nonzero.
+# ----------------------------------------------------------------------------
+BIAS_THRESH = 2.0
+VAR_THRESH = 0.5
+
+def classify(mean, std):
+    if std == 0.0:
+        return 'BIAS' if mean != 0.0 else 'NONE'
+    ratio = abs(mean) / std
+    if ratio >= BIAS_THRESH:
+        return 'BIAS'
+    elif ratio <= VAR_THRESH:
+        return 'VARIANCE'
+    else:
+        return 'BOTH'
+
+fig4, axes4 = plt.subplots(len(window_specs), 1, figsize=(9, 14))
+class_colors = {'BIAS': 'tab:red', 'VARIANCE': 'tab:blue', 'BOTH': 'tab:purple', 'NONE': 'lightgray'}
+print("\nPer-window classification (ratio = |mean|/std, BIAS>=%.1f, VARIANCE<=%.1f, else BOTH):" %
+      (BIAS_THRESH, VAR_THRESH))
+for ax, (name, (seq, win_sec)) in zip(axes4, window_specs.items()):
+    t_c, win_mean, win_std = windowed_stats(seq, dt_filter, win_sec)
+    labels = [classify(m, s) for m, s in zip(win_mean, win_std)]
+    ratios = np.array([abs(m) / s if s > 0 else np.inf for m, s in zip(win_mean, win_std)])
+    bar_colors = [class_colors[lb] for lb in labels]
+    ax.bar(t_c, np.clip(ratios, 0, 10), width=win_sec * 0.9, color=bar_colors)
+    ax.axhline(BIAS_THRESH, color='tab:red', ls='--', lw=0.7, label='BIAS_THRESH')
+    ax.axhline(VAR_THRESH, color='tab:blue', ls='--', lw=0.7, label='VAR_THRESH')
+    ax.set_title("%s -- |mean|/std per window (clipped at 10; red=BIAS, blue=VARIANCE, purple=BOTH)" % name)
+    ax.set_ylabel("|mean| / std")
+    ax.legend(fontsize=7)
+    ax.grid(True)
+
+    from collections import Counter
+    counts = Counter(labels)
+    counts_str = ", ".join("%s=%d" % (k, v) for k, v in counts.items())
+    print("  %-38s %s" % (name, counts_str))
+axes4[-1].set_xlabel("Elapsed time (s)")
+plt.tight_layout()
+plt.show()
