@@ -36,7 +36,7 @@ sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__)))) 
 import numpy as np
 import matplotlib.pyplot as plt
 
-from mekf_vs_ekf import MEKF, A_of_q, quat_mul, delta_q, error_vector, transition
+from mekf_vs_ekf import MEKF, A_of_q, quat_mul, delta_q, error_vector, transition, skew
 from config import mu, r_LEO
 from magnetometer_model import dipole_moment_inertial, magnetic_field_inertial
 
@@ -72,6 +72,10 @@ q_hat0 = quat_mul(delta_q(err_axis * 10 * DEG), q_true)
 
 mekf_clean = MEKF(q_hat0.copy(), sigma0=0.5 * DEG)
 mekf_naverr = MEKF(q_hat0.copy(), sigma0=0.5 * DEG)
+# NIS-driven R-inflation (ratio=max(1,NIS/3)), same design as the TMI/alignment-bias
+# tests -- Claim 1 numerical test: does NIS actually catch THIS persistent error,
+# unlike the alignment-bias case where the filter fully absorbed it into q_hat?
+mekf_naverr_inflate = MEKF(q_hat0.copy(), sigma0=0.5 * DEG)
 
 dt = 5.0
 n_steps = int(2 * period / dt)
@@ -82,6 +86,10 @@ err_clean_history = [error_vector(q_true, mekf_clean.q)]
 err_naverr_history = [error_vector(q_true, mekf_naverr.q)]
 Pdiag_clean_history = [np.diag(mekf_clean.P).copy()]
 Pdiag_naverr_history = [np.diag(mekf_naverr.P).copy()]
+err_naverr_inflate_history = [error_vector(q_true, mekf_naverr_inflate.q)]
+nis_clean_history = [0.0]
+nis_naverr_history = [0.0]
+inflation_history = [1.0]
 
 for step in range(1, n_steps + 1):
     t = step * dt
@@ -91,6 +99,7 @@ for step in range(1, n_steps + 1):
     w_gyro = rng.normal(0.0, sigma_g / np.sqrt(dt), 3)
     mekf_clean.predict(w=w_gyro, dt=dt, sigma_g=sigma_g)
     mekf_naverr.predict(w=w_gyro, dt=dt, sigma_g=sigma_g)
+    mekf_naverr_inflate.predict(w=w_gyro, dt=dt, sigma_g=sigma_g)
 
     i_r, tangent = orbit_geometry(t)
     r_true = r_LEO * i_r
@@ -104,22 +113,52 @@ for step in range(1, n_steps + 1):
     v_B_meas = v_B_true + np.cross(meas_noise, v_B_true)
     v_B_meas /= np.linalg.norm(v_B_meas)
 
+    v_B_pred_clean = A_of_q(mekf_clean.q) @ v_N_true
+    innov_clean = v_B_meas - v_B_pred_clean
+    H_clean = skew(v_B_pred_clean)
+    S_clean = H_clean @ mekf_clean.P @ H_clean.T + sigma_mag**2 * np.eye(3)
+    nis_clean = innov_clean @ np.linalg.inv(S_clean) @ innov_clean
+
+    v_B_pred_naverr = A_of_q(mekf_naverr.q) @ v_N_est
+    innov_naverr = v_B_meas - v_B_pred_naverr
+    H_naverr = skew(v_B_pred_naverr)
+    S_naverr = H_naverr @ mekf_naverr.P @ H_naverr.T + sigma_mag**2 * np.eye(3)
+    nis_naverr = innov_naverr @ np.linalg.inv(S_naverr) @ innov_naverr
+
     mekf_clean.correct(v_B_meas, v_N_true, sigma_mag)   # correct reference vector
     mekf_naverr.correct(v_B_meas, v_N_est, sigma_mag)   # wrong reference vector (position error)
+
+    # NIS-driven R-inflation: ratio=max(1,NIS/3), sigma scaled by sqrt(ratio) since R=sigma^2.
+    v_B_pred_inflate = A_of_q(mekf_naverr_inflate.q) @ v_N_est
+    innov_inflate = v_B_meas - v_B_pred_inflate
+    H_inflate = skew(v_B_pred_inflate)
+    S_inflate = H_inflate @ mekf_naverr_inflate.P @ H_inflate.T + sigma_mag**2 * np.eye(3)
+    nis_inflate = innov_inflate @ np.linalg.inv(S_inflate) @ innov_inflate
+    inflation_ratio = max(1.0, nis_inflate / 3.0)
+    mekf_naverr_inflate.correct(v_B_meas, v_N_est, sigma_mag * np.sqrt(inflation_ratio))
 
     t_history.append(t)
     err_clean_history.append(error_vector(q_true, mekf_clean.q))
     err_naverr_history.append(error_vector(q_true, mekf_naverr.q))
+    err_naverr_inflate_history.append(error_vector(q_true, mekf_naverr_inflate.q))
     Pdiag_clean_history.append(np.diag(mekf_clean.P).copy())
     Pdiag_naverr_history.append(np.diag(mekf_naverr.P).copy())
+    nis_clean_history.append(nis_clean)
+    nis_naverr_history.append(nis_naverr)
+    inflation_history.append(inflation_ratio)
 
 t_history = np.array(t_history)
 err_clean_history = np.degrees(np.array(err_clean_history))
 err_naverr_history = np.degrees(np.array(err_naverr_history))
 Pdiag_clean_history = np.degrees(np.sqrt(np.array(Pdiag_clean_history)))
 Pdiag_naverr_history = np.degrees(np.sqrt(np.array(Pdiag_naverr_history)))
+err_naverr_inflate_history = np.degrees(np.array(err_naverr_inflate_history))
+nis_clean_history = np.array(nis_clean_history)
+nis_naverr_history = np.array(nis_naverr_history)
+inflation_history = np.array(inflation_history)
 
 diff_history = err_naverr_history - err_clean_history
+diff_inflate_history = err_naverr_inflate_history - err_clean_history
 
 fig, axes = plt.subplots(3, 1, figsize=(10, 11), sharex=True)
 labels = ['error about b1', 'error about b2', 'error about b3']
@@ -165,3 +204,17 @@ print("  Clean position:   mean b1=%.4f b2=%.4f b3=%.4f" %
       tuple(np.mean(Pdiag_clean_history[steady_idx:], axis=0)))
 print("  Nav-error (50km): mean b1=%.4f b2=%.4f b3=%.4f" %
       tuple(np.mean(Pdiag_naverr_history[steady_idx:], axis=0)))
+
+print("\nNIS (expect ~3.0 for a chi-squared(df=3) consistent filter), steady state"
+      " (Claim 1 test -- does NIS catch this persistent error?):")
+print("  Clean:     mean=%.3f" % np.mean(nis_clean_history[steady_idx:]))
+print("  Nav-error: mean=%.3f" % np.mean(nis_naverr_history[steady_idx:]))
+
+diff_norm = np.linalg.norm(np.mean(diff_history[steady_idx:], axis=0))
+diff_inflate_norm = np.linalg.norm(np.mean(diff_inflate_history[steady_idx:], axis=0))
+n_inflated = np.sum(inflation_history[steady_idx:] > 1.0)
+print("\nDiff from clean, steady state: no fix ||diff||=%.4f | NIS-driven R-inflation ||diff||=%.4f" %
+      (diff_norm, diff_inflate_norm))
+print("NIS-driven R-inflation: inflated sigma on %d/%d steady-state steps (mean ratio=%.3f)" %
+      (n_inflated, n_steps - steady_idx,
+       np.mean(inflation_history[steady_idx:][inflation_history[steady_idx:] > 1.0]) if n_inflated > 0 else 1.0))

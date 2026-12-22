@@ -35,7 +35,7 @@ sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__)))) 
 import numpy as np
 import matplotlib.pyplot as plt
 
-from mekf_vs_ekf import MEKF, A_of_q, quat_mul, delta_q, error_vector, transition
+from mekf_vs_ekf import MEKF, A_of_q, quat_mul, delta_q, error_vector, transition, skew
 from config import mu, r_LEO
 from magnetometer_model import dipole_moment_inertial, magnetic_field_inertial
 
@@ -75,6 +75,9 @@ q_hat0 = quat_mul(delta_q(err_axis * 10 * DEG), q_true)
 
 mekf_clean = MEKF(q_hat0.copy(), sigma0=0.5 * DEG)
 mekf_biased = MEKF(q_hat0.copy(), sigma0=0.5 * DEG)
+# NIS-driven R-inflation (ratio=max(1,NIS/3)), same design that won on the TMI test --
+# testing it here on a persistent BIAS instead of TMI's variance-ish disturbance.
+mekf_biased_inflate = MEKF(q_hat0.copy(), sigma0=0.5 * DEG)
 
 dt = 5.0
 n_steps = int(2 * period / dt)
@@ -83,6 +86,10 @@ rng = np.random.default_rng(0)
 t_history = [0.0]
 err_clean_history = [error_vector(q_true, mekf_clean.q)]
 err_biased_history = [error_vector(q_true, mekf_biased.q)]
+nis_clean_history = [0.0]
+nis_biased_history = [0.0]
+err_biased_inflate_history = [error_vector(q_true, mekf_biased_inflate.q)]
+inflation_history = [1.0]
 
 for step in range(1, n_steps + 1):
     t = step * dt
@@ -93,6 +100,7 @@ for step in range(1, n_steps + 1):
     w_gyro = rng.normal(0.0, sigma_g / np.sqrt(dt), 3)
     mekf_clean.predict(w=w_gyro, dt=dt, sigma_g=sigma_g)
     mekf_biased.predict(w=w_gyro, dt=dt, sigma_g=sigma_g)
+    mekf_biased_inflate.predict(w=w_gyro, dt=dt, sigma_g=sigma_g)
 
     v_N = field_direction(t)
     v_B_true = A_of_q(q_true) @ v_N
@@ -114,18 +122,48 @@ for step in range(1, n_steps + 1):
 
     v_B_biased = R_bias @ v_B_clean  # exact rotation, norm preserved -- no renormalization needed
 
+    v_B_pred_clean = A_of_q(mekf_clean.q) @ v_N
+    innov_clean = v_B_clean - v_B_pred_clean
+    H_clean = skew(v_B_pred_clean)
+    S_clean = H_clean @ mekf_clean.P @ H_clean.T + sigma_mag**2 * np.eye(3)
+    nis_clean = innov_clean @ np.linalg.inv(S_clean) @ innov_clean
+
+    v_B_pred_biased = A_of_q(mekf_biased.q) @ v_N
+    innov_biased = v_B_biased - v_B_pred_biased
+    H_biased = skew(v_B_pred_biased)
+    S_biased = H_biased @ mekf_biased.P @ H_biased.T + sigma_mag**2 * np.eye(3)
+    nis_biased = innov_biased @ np.linalg.inv(S_biased) @ innov_biased
+
     mekf_clean.correct(v_B_clean, v_N, sigma_mag)
     mekf_biased.correct(v_B_biased, v_N, sigma_mag)
+
+    # NIS-driven R-inflation: ratio=max(1,NIS/3), sigma scaled by sqrt(ratio) since R=sigma^2.
+    v_B_pred_inflate = A_of_q(mekf_biased_inflate.q) @ v_N
+    innov_inflate = v_B_biased - v_B_pred_inflate
+    H_inflate = skew(v_B_pred_inflate)
+    S_inflate = H_inflate @ mekf_biased_inflate.P @ H_inflate.T + sigma_mag**2 * np.eye(3)
+    nis_inflate = innov_inflate @ np.linalg.inv(S_inflate) @ innov_inflate
+    inflation_ratio = max(1.0, nis_inflate / 3.0)
+    mekf_biased_inflate.correct(v_B_biased, v_N, sigma_mag * np.sqrt(inflation_ratio))
 
     t_history.append(t)
     err_clean_history.append(error_vector(q_true, mekf_clean.q))
     err_biased_history.append(error_vector(q_true, mekf_biased.q))
+    err_biased_inflate_history.append(error_vector(q_true, mekf_biased_inflate.q))
+    nis_clean_history.append(nis_clean)
+    nis_biased_history.append(nis_biased)
+    inflation_history.append(inflation_ratio)
 
 t_history = np.array(t_history)
 err_clean_history = np.degrees(np.array(err_clean_history))
 err_biased_history = np.degrees(np.array(err_biased_history))
+err_biased_inflate_history = np.degrees(np.array(err_biased_inflate_history))
+nis_clean_history = np.array(nis_clean_history)
+nis_biased_history = np.array(nis_biased_history)
+inflation_history = np.array(inflation_history)
 
 diff_history = err_biased_history - err_clean_history
+diff_inflate_history = err_biased_inflate_history - err_clean_history
 
 fig, axes = plt.subplots(3, 1, figsize=(10, 11), sharex=True)
 labels = ['error about b1', 'error about b2', 'error about b3']
@@ -164,5 +202,22 @@ print("  Clean calibration:  b1=%.4f  b2=%.4f  b3=%.4f" %
       tuple(np.mean(err_clean_history[steady_idx:], axis=0)))
 print("  Biased calibration: b1=%.4f  b2=%.4f  b3=%.4f" %
       tuple(np.mean(err_biased_history[steady_idx:], axis=0)))
+print("  Biased + NIS-driven R-inflation: b1=%.4f  b2=%.4f  b3=%.4f" %
+      tuple(np.mean(err_biased_inflate_history[steady_idx:], axis=0)))
+diff_norm = np.linalg.norm(np.mean(diff_history[steady_idx:], axis=0))
+diff_inflate_norm = np.linalg.norm(np.mean(diff_inflate_history[steady_idx:], axis=0))
+print("\nDiff from clean, steady state: no fix ||diff||=%.4f | NIS-driven R-inflation ||diff||=%.4f" %
+      (diff_norm, diff_inflate_norm))
+
+n_inflated = np.sum(inflation_history[steady_idx:] > 1.0)
+print("NIS-driven R-inflation: inflated sigma on %d/%d steady-state steps (mean ratio=%.3f)" %
+      (n_inflated, n_steps - steady_idx,
+       np.mean(inflation_history[steady_idx:][inflation_history[steady_idx:] > 1.0]) if n_inflated > 0 else 1.0))
+
+print("\nNIS (d^2 = innovation.T @ S^-1 @ innovation, expect ~3.0 for a chi-squared(df=3) consistent filter),"
+      " steady state (Claim 1 test -- does NIS catch this persistent bias?):")
+print("  Clean:  mean=%.3f" % np.mean(nis_clean_history[steady_idx:]))
+print("  Biased: mean=%.3f" % np.mean(nis_biased_history[steady_idx:]))
+
 print("\nInjected misalignment: exact %.3f deg rotation about axis %s" %
       (np.degrees(BIAS_ANGLE), BIAS_AXIS))
