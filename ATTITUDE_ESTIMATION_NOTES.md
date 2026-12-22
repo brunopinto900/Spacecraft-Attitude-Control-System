@@ -178,14 +178,14 @@ Diff (TMI − clean) mean `b1=-0.06° b2=0.07° b3=0.34°`, std `b1=0.16° b2=0.
 
 **`magnetometer_mtb_contamination_test.py`** (magnetometer, static spacecraft, same noise as above, 2 orbits, a single 30s, 2500 nT fixed-direction contamination pulse about `(1,1,1)/√3` starting at 60% of the orbit — magnitude/duration/timing not from the paper, which gives none, only that the failure is "short, strong, and time-localized" relative to the persistent calibration-bias and ephemeris-error cases [1, p. 5]): outside the firing window, both filters sit at the ordinary noise floor (clean vs. with-MTB mean `|error|` within ~0.03-0.05° of each other on all 3 axes). Attitude error (vs. truth) during the 30s firing pulse — the disturbed steady state here, since outside the pulse both filters reconverge to the same floor:
 
-| | b1 | b2 | b3 |
-|---|---:|---:|---:|
-| True | 0.0000° | 0.0000° | 0.0000° |
-| Clean | 0.2113° | -0.3372° | 0.6221° |
-| Disturbed (MTB), no FDC | -1.5940° | 0.8122° | 3.3032° |
-| Disturbed (MTB), Euclidean 3σ FDC | 0.1371° | -0.3700° | -0.2352° |
-| Disturbed (MTB), Mahalanobis FDC | 0.0799° | -0.1857° | -1.2961° |
-| Disturbed (MTB), R-inflation (soft gate, 2σ trigger) | -0.5062° | 0.0360° | 1.5454° |
+| Rank | | b1 | b2 | b3 | Diff from clean (b1,b2,b3) | ‖diff‖ |
+|---|---|---:|---:|---:|---|---:|
+| — | True | 0.0000° | 0.0000° | 0.0000° | — | — |
+| — | Clean | 0.2113° | -0.3372° | 0.6221° | — | — |
+| 1 (best) | Disturbed (MTB), Euclidean 3σ FDC | 0.1371° | -0.3700° | -0.2352° | -0.0742°, -0.0328°, -0.8573° | 0.86° |
+| 2 | Disturbed (MTB), R-inflation (soft gate, 2σ trigger) | -0.5062° | 0.0360° | 1.5454° | -0.7175°, 0.3732°, 0.9233° | 1.23° |
+| 3 | Disturbed (MTB), Mahalanobis FDC | 0.0799° | -0.1857° | -1.2961° | -0.1314°, 0.1515°, -1.9182° | 1.93° |
+| 4 (worst) | Disturbed (MTB), no FDC | -1.5940° | 0.8122° | 3.3032° | -1.8053°, 1.1494°, 2.6811° | 3.43° |
 
 Diff (MTB, no FDC − clean) mean `b1=-1.81° b2=1.15° b3=2.68°`, then decays back to the noise floor within ~60s of the pulse ending (diff mean `|b1|=0.06° |b2|=0.04° |b3|=0.10°`) — confirming the pulse is NOT a persistent bias, unlike the calibration-bias/ephemeris-error cases. The innovation (residual) norm tracks this directly: quiet-baseline `mean=0.0125, std=0.0065` vs. `mean=0.0517` during the pulse — a clear outlier, confirming (unlike the ephemeris-error and TMI cases) that an innovation/residual check *can* catch this failure mode, exactly because it's large and brief rather than small-and-aliased or small-and-persistent.
 
