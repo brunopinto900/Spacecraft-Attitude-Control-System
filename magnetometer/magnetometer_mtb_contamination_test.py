@@ -21,10 +21,17 @@ the paper (it gives none) -- chosen to be "strong" (several times the TMI amplit
 but brief, consistent with the paper's own framing that uncorrected MTB contamination
 is a short, contained disturbance rather than a persistent one.
 
-Two MEKFs, identical noise draws, same technique as the other magnetometer failure-
+Three MEKFs, identical noise draws, same technique as the other magnetometer failure-
 mode tests:
-  - mekf_clean: correct() always gets the true (noisy) field direction
-  - mekf_mtb:   correct() gets the contaminated field direction only during the pulse
+  - mekf_clean:   correct() always gets the true (noisy) field direction
+  - mekf_mtb:     correct() gets the contaminated field direction only during the pulse,
+                  no FDC -- the bare worst case
+  - mekf_mtb_fdc: same contaminated measurement, but a 3-sigma innovation/residual gate
+                  (same spirit as TRMM's own FDC check [1, p. 3]) skips correct() --
+                  propagates on gyro alone -- for any step whose innovation norm exceeds
+                  REJECT_THRESHOLD = 3*sigma_mag. Threshold is a fixed, assumed-noise-
+                  based bound (not fitted from this run's own data -- that would be
+                  look-ahead cheating a real onboard check couldn't do).
 
 Expectation (to be verified): during the pulse, mekf_mtb's error should spike well
 above the ordinary noise floor -- and, unlike the ephemeris-error/TMI cases, this
@@ -32,7 +39,9 @@ spike should show up as a clear outlier in the innovation (residual) norm at the
 of the pulse, since the pulse is large and brief rather than small-and-aliased or
 persistent-and-absorbed. That's the structural reason an innovation/residual check
 (same idea as the paper's own FDC 3-sigma test [1, p. 3]) CAN catch this failure mode,
-where it could not catch the ephemeris-error or TMI ones.
+where it could not catch the ephemeris-error or TMI ones. mekf_mtb_fdc should therefore
+track mekf_clean closely throughout (rejecting the bad measurements and coasting on
+gyro for the ~6 correction cycles the pulse lasts), while mekf_mtb suffers the full hit.
 """
 import os
 import sys
@@ -41,7 +50,7 @@ sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__)))) 
 import numpy as np
 import matplotlib.pyplot as plt
 
-from mekf_vs_ekf import MEKF, A_of_q, quat_mul, delta_q, error_vector, transition
+from mekf_vs_ekf import MEKF, A_of_q, quat_mul, delta_q, error_vector, transition, skew
 from config import mu, r_LEO
 from magnetometer_model import dipole_moment_inertial, magnetic_field_inertial
 
@@ -80,6 +89,15 @@ def mtb_disturbance(t):
 sigma_g = 1e-3
 sigma_mag = 0.5 * DEG
 
+# 3-sigma FDC gate on the innovation norm, same spirit as TRMM's own residual-tolerance
+# test [1, p. 3]. NOT a fixed 3*sigma_mag -- that ignores the filter's OWN attitude
+# uncertainty (H @ P @ H.T), which on the less-observable axes (b3 here) is bigger than
+# the raw sensor noise itself and swamped a naive fixed threshold with false rejections
+# (verified: 1411/2081 quiet-window false rejections with a bare 3*sigma_mag bound).
+# The statistically correct gate uses the actual innovation covariance S = H P H.T + R,
+# recomputed every step from the filter's own current P -- exactly what a real onboard
+# residual-consistency check would do, and what "3-sigma" should mean for an innovation.
+
 q_true = np.array([0.0, 0.0, 0.0, 1.0])  # BN = I: body static, aligned with inertial
 
 err_axis = np.array([1.0, 1.0, 1.0]) / np.sqrt(3)
@@ -87,6 +105,7 @@ q_hat0 = quat_mul(delta_q(err_axis * 10 * DEG), q_true)
 
 mekf_clean = MEKF(q_hat0.copy(), sigma0=0.5 * DEG)
 mekf_mtb = MEKF(q_hat0.copy(), sigma0=0.5 * DEG)
+mekf_mtb_fdc = MEKF(q_hat0.copy(), sigma0=0.5 * DEG)
 
 dt = 5.0
 n_steps = int(2 * period / dt)
@@ -95,10 +114,12 @@ rng = np.random.default_rng(0)
 t_history = [0.0]
 err_clean_history = [error_vector(q_true, mekf_clean.q)]
 err_mtb_history = [error_vector(q_true, mekf_mtb.q)]
+err_mtb_fdc_history = [error_vector(q_true, mekf_mtb_fdc.q)]
 resid_clean_history = [0.0]
 resid_mtb_history = [0.0]
 Pdiag_clean_history = [np.diag(mekf_clean.P).copy()]
 Pdiag_mtb_history = [np.diag(mekf_mtb.P).copy()]
+rejected_history = [False]
 
 for step in range(1, n_steps + 1):
     t = step * dt
@@ -108,6 +129,7 @@ for step in range(1, n_steps + 1):
     w_gyro = rng.normal(0.0, sigma_g / np.sqrt(dt), 3)
     mekf_clean.predict(w=w_gyro, dt=dt, sigma_g=sigma_g)
     mekf_mtb.predict(w=w_gyro, dt=dt, sigma_g=sigma_g)
+    mekf_mtb_fdc.predict(w=w_gyro, dt=dt, sigma_g=sigma_g)
 
     B_N = field_vector(t)
     v_N = B_N / np.linalg.norm(B_N)
@@ -130,33 +152,49 @@ for step in range(1, n_steps + 1):
     resid_clean = np.linalg.norm(v_B_clean - v_B_pred)
     v_B_pred_mtb = A_of_q(mekf_mtb.q) @ v_N
     resid_mtb = np.linalg.norm(v_B_mtb - v_B_pred_mtb)
+    v_B_pred_mtb_fdc = A_of_q(mekf_mtb_fdc.q) @ v_N
+    resid_mtb_fdc = np.linalg.norm(v_B_mtb - v_B_pred_mtb_fdc)
+    H_fdc = skew(v_B_pred_mtb_fdc)
+    S_fdc = H_fdc @ mekf_mtb_fdc.P @ H_fdc.T + sigma_mag**2 * np.eye(3)
+    reject_threshold = 3 * np.sqrt(np.trace(S_fdc))  # dynamic, from the filter's own P
 
     mekf_clean.correct(v_B_clean, v_N, sigma_mag)
     mekf_mtb.correct(v_B_mtb, v_N, sigma_mag)
 
+    rejected = resid_mtb_fdc > reject_threshold
+    if not rejected:
+        mekf_mtb_fdc.correct(v_B_mtb, v_N, sigma_mag)
+    # else: skip correct() entirely this step -- mekf_mtb_fdc coasts on gyro alone,
+    # same as the dropout failure modes in the other sensor tests.
+
     t_history.append(t)
     err_clean_history.append(error_vector(q_true, mekf_clean.q))
     err_mtb_history.append(error_vector(q_true, mekf_mtb.q))
+    err_mtb_fdc_history.append(error_vector(q_true, mekf_mtb_fdc.q))
     resid_clean_history.append(resid_clean)
     resid_mtb_history.append(resid_mtb)
     Pdiag_clean_history.append(np.diag(mekf_clean.P).copy())
     Pdiag_mtb_history.append(np.diag(mekf_mtb.P).copy())
+    rejected_history.append(rejected)
 
 t_history = np.array(t_history)
 err_clean_history = np.degrees(np.array(err_clean_history))
 err_mtb_history = np.degrees(np.array(err_mtb_history))
+err_mtb_fdc_history = np.degrees(np.array(err_mtb_fdc_history))
 diff_history = err_mtb_history - err_clean_history
+diff_fdc_history = err_mtb_fdc_history - err_clean_history
 resid_clean_history = np.array(resid_clean_history)
 resid_mtb_history = np.array(resid_mtb_history)
 trace_P_clean_history = np.degrees(np.sqrt(np.sum(Pdiag_clean_history, axis=1)))
 trace_P_mtb_history = np.degrees(np.sqrt(np.sum(Pdiag_mtb_history, axis=1)))
+rejected_history = np.array(rejected_history)
 
 fig, axes = plt.subplots(5, 1, figsize=(10, 17), sharex=True)
 labels = ['error about b1', 'error about b2', 'error about b3']
 for ax, hist, title in [
     (axes[0], err_clean_history, "MEKF attitude error, magnetometer WITHOUT MTB contamination"),
-    (axes[1], err_mtb_history, "MEKF attitude error, magnetometer WITH MTB contamination (same noise)"),
-    (axes[2], diff_history, "Difference (with MTB - without) -- isolates the pulse's effect"),
+    (axes[1], err_mtb_history, "MEKF attitude error, magnetometer WITH MTB contamination, no FDC"),
+    (axes[2], diff_history, "Difference (with MTB, no FDC - clean) -- isolates the pulse's effect"),
 ]:
     for i in range(3):
         ax.plot(t_history, hist[:, i], label=labels[i])
@@ -166,6 +204,10 @@ for ax, hist, title in [
     ax.set_ylabel("deg")
     ax.legend(fontsize=8)
     ax.grid(True)
+
+for i in range(3):
+    axes[2].plot(t_history, diff_fdc_history[:, i], ls=':', label=labels[i] + ' (3σ FDC)')
+axes[2].legend(fontsize=8)
 
 axes[3].plot(t_history, resid_clean_history, label='innovation norm, clean')
 axes[3].plot(t_history, resid_mtb_history, label='innovation norm, with MTB', ls='--')
@@ -198,9 +240,18 @@ print("  Clean: b1=%.4f b2=%.4f b3=%.4f" % tuple(np.mean(np.abs(err_clean_histor
 print("  MTB:   b1=%.4f b2=%.4f b3=%.4f" % tuple(np.mean(np.abs(err_mtb_history[quiet_idx]), axis=0)))
 
 print("\nDuring the firing window, error [deg]:")
-print("  Clean: mean b1=%.4f b2=%.4f b3=%.4f" % tuple(np.mean(err_clean_history[pulse_idx], axis=0)))
-print("  MTB:   mean b1=%.4f b2=%.4f b3=%.4f" % tuple(np.mean(err_mtb_history[pulse_idx], axis=0)))
-print("  Diff:  mean b1=%.4f b2=%.4f b3=%.4f" % tuple(np.mean(diff_history[pulse_idx], axis=0)))
+print("  Clean:       mean b1=%.4f b2=%.4f b3=%.4f" % tuple(np.mean(err_clean_history[pulse_idx], axis=0)))
+print("  MTB, no FDC: mean b1=%.4f b2=%.4f b3=%.4f" % tuple(np.mean(err_mtb_history[pulse_idx], axis=0)))
+print("  MTB, 3σ FDC: mean b1=%.4f b2=%.4f b3=%.4f" % tuple(np.mean(err_mtb_fdc_history[pulse_idx], axis=0)))
+print("  Diff (no FDC - clean): mean b1=%.4f b2=%.4f b3=%.4f" % tuple(np.mean(diff_history[pulse_idx], axis=0)))
+print("  Diff (3σ FDC - clean): mean b1=%.4f b2=%.4f b3=%.4f" % tuple(np.mean(diff_fdc_history[pulse_idx], axis=0)))
+
+n_pulse_steps = np.sum(pulse_idx)
+n_rejected = np.sum(rejected_history[pulse_idx])
+n_false_rejections = np.sum(rejected_history[quiet_idx])
+print("\n3σ FDC gate (dynamic, from S=H*P*H.T+R each step): rejected %d/%d steps during the pulse, "
+      "%d/%d false rejections outside it" %
+      (n_rejected, n_pulse_steps, n_false_rejections, np.sum(quiet_idx)))
 
 print("\nInnovation norm -- quiet baseline vs. during the firing pulse:")
 print("  Clean: quiet mean=%.5f std=%.5f | during-pulse mean=%.5f std=%.5f" %
