@@ -40,14 +40,17 @@ mode tests:
                          (H's null space along v_hat means S has different spread in
                          different directions), so it shouldn't suffer the same false-
                          rejection-rate blowup.
-  - mekf_mtb_fdc_inflate: soft gate -- instead of skipping correct() when the Euclidean
-                         gate would reject, it still calls correct(), but with sigma
-                         inflated by the ratio (resid/reject_threshold) when that ratio
-                         exceeds 1 (unchanged otherwise). Unlike hard rejection, P still
-                         gets updated every step -- avoiding the feedback loop where
-                         skipping correct() keeps P (and the next threshold) inflated --
-                         at the cost of letting some of a genuinely bad measurement leak
-                         through with reduced weight rather than zero weight.
+  - mekf_mtb_fdc_inflate: soft gate, triggered at 2-sigma instead of 3 (inflating is a
+                         gentler response than hard rejection, so it can afford to
+                         trigger earlier without paying the same false-rejection cost) --
+                         instead of skipping correct(), it still calls correct(), but
+                         with sigma inflated by the ratio (resid/threshold_2sigma) when
+                         that ratio exceeds 1 (unchanged otherwise). Unlike hard
+                         rejection, P still gets updated every step -- avoiding the
+                         feedback loop where skipping correct() keeps P (and the next
+                         threshold) inflated -- at the cost of letting some of a
+                         genuinely bad measurement leak through with reduced weight
+                         rather than zero weight.
 
 Expectation (to be verified): during the pulse, mekf_mtb's error should spike well
 above the ordinary noise floor -- and, unlike the ephemeris-error/TMI cases, this
@@ -216,7 +219,10 @@ for step in range(1, n_steps + 1):
     resid_inflate = np.linalg.norm(v_B_mtb - v_B_pred_inflate)
     H_inflate = skew(v_B_pred_inflate)
     S_inflate = H_inflate @ mekf_mtb_fdc_inflate.P @ H_inflate.T + sigma_mag**2 * np.eye(3)
-    threshold_inflate = 3 * np.sqrt(np.trace(S_inflate))
+    # Soft gate triggers at 2-sigma, not 3 -- since inflating is a gentler response than
+    # hard rejection, it can afford to trigger earlier/more often without the same
+    # false-rejection cost a hard gate would pay.
+    threshold_inflate = 2 * np.sqrt(np.trace(S_inflate))
     inflation_ratio = max(1.0, resid_inflate / threshold_inflate)
     mekf_mtb_fdc_inflate.correct(v_B_mtb, v_N, sigma_mag * inflation_ratio)
 
