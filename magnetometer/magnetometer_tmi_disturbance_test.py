@@ -166,6 +166,7 @@ resid_tmi_history = [0.0]
 nis_clean_history = [0.0]
 nis_tmi_history = [0.0]
 nis_maha_history = [0.0]
+innov_tmi_vec_history = [np.zeros(3)]
 rejected_history = [False]
 rejected_maha_history = [False]
 inflation_history = [1.0]
@@ -218,6 +219,7 @@ for step in range(1, n_steps + 1):
     v_B_pred_tmi = A_of_q(mekf_tmi.q) @ v_N
     innov_tmi = v_B_tmi - v_B_pred_tmi
     resid_tmi = np.linalg.norm(innov_tmi)
+    innov_tmi_vec = innov_tmi.copy()
     H_tmi = skew(v_B_pred_tmi)
     S_tmi = H_tmi @ mekf_tmi.P @ H_tmi.T + sigma_mag**2 * np.eye(3)
     nis_tmi = innov_tmi @ np.linalg.inv(S_tmi) @ innov_tmi
@@ -282,6 +284,7 @@ for step in range(1, n_steps + 1):
     nis_clean_history.append(nis_clean)
     nis_tmi_history.append(nis_tmi)
     nis_maha_history.append(nis_maha)
+    innov_tmi_vec_history.append(innov_tmi_vec)
     rejected_history.append(rejected)
     rejected_maha_history.append(rejected_maha)
     inflation_history.append(inflation_ratio)
@@ -306,6 +309,7 @@ resid_tmi_history = np.array(resid_tmi_history)
 nis_clean_history = np.array(nis_clean_history)
 nis_tmi_history = np.array(nis_tmi_history)
 nis_maha_history = np.array(nis_maha_history)
+innov_tmi_vec_history = np.array(innov_tmi_vec_history)
 rejected_history = np.array(rejected_history)
 rejected_maha_history = np.array(rejected_maha_history)
 inflation_history = np.array(inflation_history)
@@ -424,3 +428,23 @@ for rank, (name, hist) in enumerate(ranked, 1):
     d = np.mean(hist[settle_idx], axis=0)
     print("  #%d %-22s diff b1=%.4f b2=%.4f b3=%.4f  ||diff||=%.4f" %
           (rank, name, d[0], d[1], d[2], np.linalg.norm(d)))
+
+print("\n--- Innovation autocorrelation test (real filter, post-switch, no-FDC filter) ---")
+print("Isolated-source result (noise_source_autocorrelation_analysis.py) found rho(lag=5s)=-0.82")
+print("on the raw TMI disturbance's b2-component. Testing whether that correlation survives into")
+print("the ACTUAL filter's innovation, or gets partially absorbed by the correction loop.")
+
+def autocorr(x):
+    x = x - np.mean(x)
+    ac = np.correlate(x, x, mode='full')
+    ac = ac[len(ac) // 2:]
+    ac /= ac[0]
+    return ac
+
+innov_b2_settled = innov_tmi_vec_history[settle_idx, 1]  # b2 component, matches the disturbance's own convention
+ac_innov = autocorr(innov_b2_settled)
+print("Filter innovation (b2 component), post-switch, rho(lag=1..5 steps, i.e. 5-25s) =",
+      np.round(ac_innov[1:6], 4))
+print("(compare to the isolated source's rho(lag=5s)=-0.82 -- if this is near 0, the filter's own")
+print(" correction loop is laundering the correlation out of the innovation; if it's still strongly")
+print(" negative, the correlation survives all the way into the real residual, uncorrected.)")
