@@ -1,0 +1,168 @@
+"""
+Autocorrelation of the actual NOISE/DISTURBANCE SOURCES used throughout this project's
+failure-mode tests -- isolated from the filter entirely, same spirit as
+white_noise_plot.py (generate a signal/error in isolation, autocorrelate the error
+alone), just applied to this project's own injected signals instead of a toy example.
+
+This is deliberately NOT run through any MEKF. Autocorrelating a post-filter residual
+(what an earlier, wrong attempt in this project did) mixes the source's own statistics
+with however the filter's feedback loop reacted to it -- a confound. This script
+answers a narrower, cleaner question: are the error SOURCES themselves white or
+correlated, full stop, independent of any filter's ability to track or absorb them.
+
+Five signals checked, each sampled on its OWN natural timescale (not the filter's
+correction dt=5s, which is irrelevant here since no filter is involved):
+  1. Gyro angle random walk noise (sigma_g draws) -- sanity check, should be white
+     by construction (independent rng.normal() calls every sample).
+  2. Magnetometer measurement noise (sigma_mag draws) -- same sanity check.
+  3. TMI disturbance (magnetometer_tmi_disturbance_test.py's tmi_disturbance()) --
+     a continuous, genuinely periodic signal (31 rpm spin). Expect periodic bumps in
+     the autocorrelation at multiples of the spin period (~1.935s), not white.
+  4. MTB contamination pulse (magnetometer_mtb_contamination_test.py's
+     mtb_disturbance()) -- a single boxcar pulse, NOT periodic. Expect one wide central
+     bump (width ~ the pulse duration), decaying to ~0 outside it -- structured, but
+     not repeating.
+  5. Sun sensor FOV-edge glint pulse (sun_sensor_fov_edge_glint_test.py's
+     glint_disturbance()) -- same shape as MTB: a single boxcar pulse, one bump.
+
+Autocorrelation convention matches white_noise_plot.py: np.correlate(..., mode='full'),
+keep non-negative lags, normalize by the lag-0 value.
+"""
+import numpy as np
+import matplotlib.pyplot as plt
+
+DEG = np.pi / 180.0
+
+
+def autocorr(x):
+    x = x - np.mean(x)
+    ac = np.correlate(x, x, mode='full')
+    ac = ac[len(ac) // 2:]
+    ac /= ac[0]
+    return ac
+
+
+# ----------------------------------------------------------------------------
+# 1-2. Sanity checks: the actual rng-drawn noise used in these tests should be white
+# by construction -- confirms the method agrees with the known-white case before
+# trusting it on the deterministic disturbances below.
+# ----------------------------------------------------------------------------
+rng = np.random.default_rng(0)
+dt_noise = 5.0
+n_noise = 2000
+
+sigma_g = 1e-3
+gyro_noise = rng.normal(0.0, sigma_g / np.sqrt(dt_noise), n_noise)
+
+sigma_mag = 0.5 * DEG
+mag_noise = rng.normal(0.0, sigma_mag, n_noise)
+
+# ----------------------------------------------------------------------------
+# 3. TMI disturbance -- continuous periodic signal, sampled finely (not at the
+# filter's dt=5s) to actually resolve its 31 rpm (~1.935s period) rotation.
+# ----------------------------------------------------------------------------
+def tmi_disturbance_b2(t, delta_B=520.0, spin_rpm=31.0):
+    omega = 2 * np.pi * spin_rpm / 60.0
+    return delta_B * np.cos(omega * t)
+
+TMI_PERIOD = 60.0 / 31.0  # ~1.935s
+dt_tmi = 0.02  # s -- fine enough to resolve the ~1.935s period well
+t_tmi = np.arange(0.0, 50 * TMI_PERIOD, dt_tmi)
+tmi_signal = tmi_disturbance_b2(t_tmi)
+
+# ----------------------------------------------------------------------------
+# 4. MTB contamination pulse -- single boxcar, not periodic.
+# ----------------------------------------------------------------------------
+def mtb_disturbance_mag(t, pulse_start, pulse_duration, delta_B=2500.0):
+    return delta_B if (pulse_start <= t < pulse_start + pulse_duration) else 0.0
+
+MTB_PULSE_START = 60.0
+MTB_PULSE_DURATION = 30.0
+dt_mtb = 0.1
+t_mtb = np.arange(0.0, 150.0, dt_mtb)
+mtb_signal = np.array([mtb_disturbance_mag(t, MTB_PULSE_START, MTB_PULSE_DURATION) for t in t_mtb])
+
+# ----------------------------------------------------------------------------
+# 5. Sun sensor glint pulse -- same shape as MTB, shorter duration.
+# ----------------------------------------------------------------------------
+GLINT_PULSE_START = 20.0
+GLINT_PULSE_DURATION = 10.0
+dt_glint = 0.05
+t_glint = np.arange(0.0, 60.0, dt_glint)
+glint_signal = np.array([mtb_disturbance_mag(t, GLINT_PULSE_START, GLINT_PULSE_DURATION, delta_B=1.5)
+                          for t in t_glint])
+
+# ----------------------------------------------------------------------------
+# Plot all five autocorrelations
+# ----------------------------------------------------------------------------
+fig, axes = plt.subplots(5, 1, figsize=(9, 18))
+
+ac_gyro = autocorr(gyro_noise)
+axes[0].plot(ac_gyro, marker='o', ms=2, color='tab:blue')
+axes[0].set_title("Gyro noise (sigma_g draws) -- sanity check, expect white (~0 beyond lag 0)")
+axes[0].set_xlabel("Lag (samples, dt=%.1fs)" % dt_noise)
+axes[0].set_ylabel("Autocorrelation")
+axes[0].grid(True)
+
+ac_mag = autocorr(mag_noise)
+axes[1].plot(ac_mag, marker='o', ms=2, color='tab:blue')
+axes[1].set_title("Magnetometer measurement noise (sigma_mag draws) -- sanity check, expect white")
+axes[1].set_xlabel("Lag (samples, dt=%.1fs)" % dt_noise)
+axes[1].set_ylabel("Autocorrelation")
+axes[1].grid(True)
+
+ac_tmi = autocorr(tmi_signal)
+lags_tmi = np.arange(len(ac_tmi)) * dt_tmi
+axes[2].plot(lags_tmi, ac_tmi, color='tab:red')
+for n in range(1, 6):
+    axes[2].axvline(n * TMI_PERIOD, color='gray', ls='--', lw=0.7)
+axes[2].set_xlim(0, 10)
+axes[2].set_title("TMI disturbance source -- expect periodic bumps at multiples of %.3fs" % TMI_PERIOD)
+axes[2].set_xlabel("Lag (s)")
+axes[2].set_ylabel("Autocorrelation")
+axes[2].grid(True)
+
+ac_mtb = autocorr(mtb_signal)
+lags_mtb = np.arange(len(ac_mtb)) * dt_mtb
+axes[3].plot(lags_mtb, ac_mtb, color='tab:orange')
+axes[3].axvline(MTB_PULSE_DURATION, color='gray', ls='--', lw=0.7, label='pulse duration')
+axes[3].set_title("MTB contamination pulse -- expect one wide bump (width ~ pulse duration), not periodic")
+axes[3].set_xlabel("Lag (s)")
+axes[3].set_ylabel("Autocorrelation")
+axes[3].legend()
+axes[3].grid(True)
+
+ac_glint = autocorr(glint_signal)
+lags_glint = np.arange(len(ac_glint)) * dt_glint
+axes[4].plot(lags_glint, ac_glint, color='tab:green')
+axes[4].axvline(GLINT_PULSE_DURATION, color='gray', ls='--', lw=0.7, label='pulse duration')
+axes[4].set_title("Sun sensor glint pulse -- same shape as MTB, shorter duration")
+axes[4].set_xlabel("Lag (s)")
+axes[4].set_ylabel("Autocorrelation")
+axes[4].legend()
+axes[4].grid(True)
+
+plt.tight_layout()
+plt.show()
+
+print("Gyro noise:  rho(lag=1..5) =", np.round(ac_gyro[1:6], 4), " (expect ~0, white)")
+print("Mag noise:   rho(lag=1..5) =", np.round(ac_mag[1:6], 4), " (expect ~0, white)")
+
+# Search a window straddling one full period (0.7T-1.3T), NOT starting from lag=1 --
+# a sinusoid's autocorrelation decays slowly near lag=0 (it's itself a cosine with the
+# same period), so an unbounded argmax from lag=1 just finds the trivial point right
+# next to the lag-0 peak, not the real secondary peak one period away.
+search_lo = int(0.7 * TMI_PERIOD / dt_tmi)
+search_hi = int(1.3 * TMI_PERIOD / dt_tmi)
+peak_lag_idx = np.argmax(ac_tmi[search_lo:search_hi]) + search_lo
+print("\nTMI disturbance: first secondary peak at lag=%.3fs (expect ~%.3fs, one period)" %
+      (peak_lag_idx * dt_tmi, TMI_PERIOD))
+print("TMI rho at that peak: %.4f (near 1.0 confirms strong periodicity, NOT white)" % ac_tmi[peak_lag_idx])
+
+half_idx = np.argmin(np.abs(ac_mtb - 0.5))
+print("\nMTB pulse: autocorrelation drops to 0.5 at lag=%.2fs (pulse duration=%.0fs)" %
+      (half_idx * dt_mtb, MTB_PULSE_DURATION))
+
+half_idx_g = np.argmin(np.abs(ac_glint - 0.5))
+print("Glint pulse: autocorrelation drops to 0.5 at lag=%.2fs (pulse duration=%.0fs)" %
+      (half_idx_g * dt_glint, GLINT_PULSE_DURATION))
