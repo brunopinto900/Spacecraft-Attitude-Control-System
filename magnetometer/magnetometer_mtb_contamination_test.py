@@ -152,6 +152,9 @@ Pdiag_mtb_history = [np.diag(mekf_mtb.P).copy()]
 rejected_history = [False]
 rejected_maha_history = [False]
 inflation_history = [1.0]
+nis_clean_history = [0.0]
+nis_mtb_history = [0.0]
+nis_maha_history = [0.0]
 
 for step in range(1, n_steps + 1):
     t = step * dt
@@ -183,9 +186,18 @@ for step in range(1, n_steps + 1):
     # Innovation (residual) BEFORE correction: predicted v_B from the current estimate
     # vs. the actual measurement -- what an FDC residual check would see.
     v_B_pred = A_of_q(mekf_clean.q) @ v_N
-    resid_clean = np.linalg.norm(v_B_clean - v_B_pred)
+    innov_clean = v_B_clean - v_B_pred
+    resid_clean = np.linalg.norm(innov_clean)
+    H_clean = skew(v_B_pred)
+    S_clean = H_clean @ mekf_clean.P @ H_clean.T + sigma_mag**2 * np.eye(3)
+    nis_clean = innov_clean @ np.linalg.inv(S_clean) @ innov_clean
+
     v_B_pred_mtb = A_of_q(mekf_mtb.q) @ v_N
-    resid_mtb = np.linalg.norm(v_B_mtb - v_B_pred_mtb)
+    innov_mtb = v_B_mtb - v_B_pred_mtb
+    resid_mtb = np.linalg.norm(innov_mtb)
+    H_mtb = skew(v_B_pred_mtb)
+    S_mtb = H_mtb @ mekf_mtb.P @ H_mtb.T + sigma_mag**2 * np.eye(3)
+    nis_mtb = innov_mtb @ np.linalg.inv(S_mtb) @ innov_mtb
     v_B_pred_mtb_fdc = A_of_q(mekf_mtb_fdc.q) @ v_N
     innov_mtb_fdc = v_B_mtb - v_B_pred_mtb_fdc
     resid_mtb_fdc = np.linalg.norm(innov_mtb_fdc)
@@ -239,6 +251,9 @@ for step in range(1, n_steps + 1):
     rejected_history.append(rejected)
     rejected_maha_history.append(rejected_maha)
     inflation_history.append(inflation_ratio)
+    nis_clean_history.append(nis_clean)
+    nis_mtb_history.append(nis_mtb)
+    nis_maha_history.append(d2_maha)
 
 t_history = np.array(t_history)
 err_clean_history = np.degrees(np.array(err_clean_history))
@@ -254,6 +269,9 @@ resid_clean_history = np.array(resid_clean_history)
 resid_mtb_history = np.array(resid_mtb_history)
 trace_P_clean_history = np.degrees(np.sqrt(np.sum(Pdiag_clean_history, axis=1)))
 trace_P_mtb_history = np.degrees(np.sqrt(np.sum(Pdiag_mtb_history, axis=1)))
+nis_clean_history = np.array(nis_clean_history)
+nis_mtb_history = np.array(nis_mtb_history)
+nis_maha_history = np.array(nis_maha_history)
 rejected_history = np.array(rejected_history)
 rejected_maha_history = np.array(rejected_maha_history)
 inflation_history = np.array(inflation_history)
@@ -356,6 +374,16 @@ print("  Clean: quiet mean=%.4f std=%.4f | during-pulse mean=%.4f std=%.4f" %
 print("  MTB:   quiet mean=%.4f std=%.4f | during-pulse mean=%.4f std=%.4f" %
       (np.mean(trace_P_mtb_history[quiet_idx]), np.std(trace_P_mtb_history[quiet_idx]),
        np.mean(trace_P_mtb_history[pulse_idx]), np.std(trace_P_mtb_history[pulse_idx])))
+
+print("\nNIS (d^2 = innovation.T @ S^-1 @ innovation, expect ~3.0 for a chi-squared(df=3) consistent filter)"
+      " -- quiet baseline vs. during the firing pulse:")
+print("  Clean (no disturbance, sanity check): quiet mean=%.3f | during-pulse mean=%.3f" %
+      (np.mean(nis_clean_history[quiet_idx]), np.mean(nis_clean_history[pulse_idx])))
+print("  MTB, no FDC (always corrects):        quiet mean=%.3f | during-pulse mean=%.3f" %
+      (np.mean(nis_mtb_history[quiet_idx]), np.mean(nis_mtb_history[pulse_idx])))
+print("  MTB, Mahalanobis FDC (gated, so NIS is computed pre-gate every step regardless of rejection):"
+      " quiet mean=%.3f | during-pulse mean=%.3f" %
+      (np.mean(nis_maha_history[quiet_idx]), np.mean(nis_maha_history[pulse_idx])))
 
 print("\nInjected pulse: %.0f nT, duration %.0fs, start t=%.1fs (not from the paper -- see docstring)" %
       (DELTA_B, PULSE_DURATION, PULSE_START))

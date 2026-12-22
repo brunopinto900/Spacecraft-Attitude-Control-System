@@ -52,7 +52,7 @@ sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__)))) 
 import numpy as np
 import matplotlib.pyplot as plt
 
-from mekf_vs_ekf import MEKF, A_of_q, quat_mul, delta_q, error_vector, transition
+from mekf_vs_ekf import MEKF, A_of_q, quat_mul, delta_q, error_vector, transition, skew
 from config import mu, r_LEO
 from magnetometer_model import dipole_moment_inertial, magnetic_field_inertial
 
@@ -138,6 +138,14 @@ q_hat0 = quat_mul(delta_q(err_axis * 10 * DEG), q_true)
 
 mekf_clean = MEKF(q_hat0.copy(), sigma0=0.5 * DEG)
 mekf_tmi = MEKF(q_hat0.copy(), sigma0=0.5 * DEG)
+# Same 3 FDC variants as magnetometer_mtb_contamination_test.py / the sun sensor glint
+# test, added here specifically to test the "confirmed not fixable by a gate" claim
+# with actual gates instead of just reasoning from residual-vs-3sigma-band comparison.
+mekf_tmi_fdc = MEKF(q_hat0.copy(), sigma0=0.5 * DEG)
+mekf_tmi_fdc_maha = MEKF(q_hat0.copy(), sigma0=0.5 * DEG)
+mekf_tmi_fdc_inflate = MEKF(q_hat0.copy(), sigma0=0.5 * DEG)
+mekf_tmi_fdc_inflate_nis = MEKF(q_hat0.copy(), sigma0=0.5 * DEG)
+MAHA_THRESHOLD = 14.1563  # chi2.ppf(0.9973, df=3), same convention as the MTB/glint tests
 
 dt = 5.0
 n_steps = int(2 * period / dt)
@@ -146,11 +154,22 @@ rng = np.random.default_rng(0)
 t_history = [0.0]
 err_clean_history = [error_vector(q_true, mekf_clean.q)]
 err_tmi_history = [error_vector(q_true, mekf_tmi.q)]
+err_tmi_fdc_history = [error_vector(q_true, mekf_tmi_fdc.q)]
+err_tmi_fdc_maha_history = [error_vector(q_true, mekf_tmi_fdc_maha.q)]
+err_tmi_fdc_inflate_history = [error_vector(q_true, mekf_tmi_fdc_inflate.q)]
+err_tmi_fdc_inflate_nis_history = [error_vector(q_true, mekf_tmi_fdc_inflate_nis.q)]
 nadir_mode_history = [False]
 Pdiag_clean_history = [np.diag(mekf_clean.P).copy()]
 Pdiag_tmi_history = [np.diag(mekf_tmi.P).copy()]
 resid_clean_history = [0.0]
 resid_tmi_history = [0.0]
+nis_clean_history = [0.0]
+nis_tmi_history = [0.0]
+nis_maha_history = [0.0]
+rejected_history = [False]
+rejected_maha_history = [False]
+inflation_history = [1.0]
+inflation_nis_history = [1.0]
 
 for step in range(1, n_steps + 1):
     t = step * dt
@@ -167,6 +186,10 @@ for step in range(1, n_steps + 1):
     w_gyro = w_true + rng.normal(0.0, sigma_g / np.sqrt(dt), 3)
     mekf_clean.predict(w=w_gyro, dt=dt, sigma_g=sigma_g)
     mekf_tmi.predict(w=w_gyro, dt=dt, sigma_g=sigma_g)
+    mekf_tmi_fdc.predict(w=w_gyro, dt=dt, sigma_g=sigma_g)
+    mekf_tmi_fdc_maha.predict(w=w_gyro, dt=dt, sigma_g=sigma_g)
+    mekf_tmi_fdc_inflate.predict(w=w_gyro, dt=dt, sigma_g=sigma_g)
+    mekf_tmi_fdc_inflate_nis.predict(w=w_gyro, dt=dt, sigma_g=sigma_g)
 
     B_N = field_vector(t)
     v_N = B_N / np.linalg.norm(B_N)
@@ -185,29 +208,108 @@ for step in range(1, n_steps + 1):
 
     # Innovation (residual) BEFORE correction: predicted v_B from the current estimate
     # vs. the actual measurement -- what an FDC residual check would see.
-    resid_clean = np.linalg.norm(v_B_clean - A_of_q(mekf_clean.q) @ v_N)
-    resid_tmi = np.linalg.norm(v_B_tmi - A_of_q(mekf_tmi.q) @ v_N)
+    v_B_pred_clean = A_of_q(mekf_clean.q) @ v_N
+    innov_clean = v_B_clean - v_B_pred_clean
+    resid_clean = np.linalg.norm(innov_clean)
+    H_clean = skew(v_B_pred_clean)
+    S_clean = H_clean @ mekf_clean.P @ H_clean.T + sigma_mag**2 * np.eye(3)
+    nis_clean = innov_clean @ np.linalg.inv(S_clean) @ innov_clean
+
+    v_B_pred_tmi = A_of_q(mekf_tmi.q) @ v_N
+    innov_tmi = v_B_tmi - v_B_pred_tmi
+    resid_tmi = np.linalg.norm(innov_tmi)
+    H_tmi = skew(v_B_pred_tmi)
+    S_tmi = H_tmi @ mekf_tmi.P @ H_tmi.T + sigma_mag**2 * np.eye(3)
+    nis_tmi = innov_tmi @ np.linalg.inv(S_tmi) @ innov_tmi
 
     mekf_clean.correct(v_B_clean, v_N, sigma_mag)
     mekf_tmi.correct(v_B_tmi, v_N, sigma_mag)
 
+    # Euclidean 3-sigma hard gate, same dynamic threshold convention as the MTB/glint
+    # tests: S = H*P*H.T + R recomputed from this filter's own current P every step.
+    v_B_pred_fdc = A_of_q(mekf_tmi_fdc.q) @ v_N
+    innov_fdc = v_B_tmi - v_B_pred_fdc
+    resid_fdc = np.linalg.norm(innov_fdc)
+    H_fdc = skew(v_B_pred_fdc)
+    S_fdc = H_fdc @ mekf_tmi_fdc.P @ H_fdc.T + sigma_mag**2 * np.eye(3)
+    reject_threshold = 3 * np.sqrt(np.trace(S_fdc))
+    rejected = resid_fdc > reject_threshold
+    if not rejected:
+        mekf_tmi_fdc.correct(v_B_tmi, v_N, sigma_mag)
+
+    # Mahalanobis gate, same chi-squared(df=3) threshold as the MTB/glint tests.
+    v_B_pred_maha = A_of_q(mekf_tmi_fdc_maha.q) @ v_N
+    innov_maha = v_B_tmi - v_B_pred_maha
+    H_maha = skew(v_B_pred_maha)
+    S_maha = H_maha @ mekf_tmi_fdc_maha.P @ H_maha.T + sigma_mag**2 * np.eye(3)
+    nis_maha = innov_maha @ np.linalg.inv(S_maha) @ innov_maha
+    rejected_maha = nis_maha > MAHA_THRESHOLD
+    if not rejected_maha:
+        mekf_tmi_fdc_maha.correct(v_B_tmi, v_N, sigma_mag)
+
+    # R-inflation soft gate, 2-sigma trigger, same convention as the MTB/glint tests.
+    v_B_pred_inflate = A_of_q(mekf_tmi_fdc_inflate.q) @ v_N
+    resid_inflate = np.linalg.norm(v_B_tmi - v_B_pred_inflate)
+    H_inflate = skew(v_B_pred_inflate)
+    S_inflate = H_inflate @ mekf_tmi_fdc_inflate.P @ H_inflate.T + sigma_mag**2 * np.eye(3)
+    threshold_inflate = 2 * np.sqrt(np.trace(S_inflate))
+    inflation_ratio = max(1.0, resid_inflate / threshold_inflate)
+    mekf_tmi_fdc_inflate.correct(v_B_tmi, v_N, sigma_mag * inflation_ratio)
+
+    # R-inflation driven directly by NIS excess over its expected value (df=3), not by
+    # the Euclidean residual -- ratio = max(1, NIS/3); R scales by ratio, so sigma
+    # scales by sqrt(ratio) since R = sigma^2.
+    v_B_pred_inflate_nis = A_of_q(mekf_tmi_fdc_inflate_nis.q) @ v_N
+    innov_inflate_nis = v_B_tmi - v_B_pred_inflate_nis
+    H_inflate_nis = skew(v_B_pred_inflate_nis)
+    S_inflate_nis = H_inflate_nis @ mekf_tmi_fdc_inflate_nis.P @ H_inflate_nis.T + sigma_mag**2 * np.eye(3)
+    nis_inflate_nis = innov_inflate_nis @ np.linalg.inv(S_inflate_nis) @ innov_inflate_nis
+    inflation_ratio_nis = max(1.0, nis_inflate_nis / 3.0)
+    mekf_tmi_fdc_inflate_nis.correct(v_B_tmi, v_N, sigma_mag * np.sqrt(inflation_ratio_nis))
+
     t_history.append(t)
     err_clean_history.append(error_vector(q_true, mekf_clean.q))
     err_tmi_history.append(error_vector(q_true, mekf_tmi.q))
+    err_tmi_fdc_history.append(error_vector(q_true, mekf_tmi_fdc.q))
+    err_tmi_fdc_maha_history.append(error_vector(q_true, mekf_tmi_fdc_maha.q))
+    err_tmi_fdc_inflate_history.append(error_vector(q_true, mekf_tmi_fdc_inflate.q))
+    err_tmi_fdc_inflate_nis_history.append(error_vector(q_true, mekf_tmi_fdc_inflate_nis.q))
     nadir_mode_history.append(in_nadir_mode)
     Pdiag_clean_history.append(np.diag(mekf_clean.P).copy())
     Pdiag_tmi_history.append(np.diag(mekf_tmi.P).copy())
     resid_clean_history.append(resid_clean)
     resid_tmi_history.append(resid_tmi)
+    nis_clean_history.append(nis_clean)
+    nis_tmi_history.append(nis_tmi)
+    nis_maha_history.append(nis_maha)
+    rejected_history.append(rejected)
+    rejected_maha_history.append(rejected_maha)
+    inflation_history.append(inflation_ratio)
+    inflation_nis_history.append(inflation_ratio_nis)
 
 t_history = np.array(t_history)
 err_clean_history = np.degrees(np.array(err_clean_history))
 err_tmi_history = np.degrees(np.array(err_tmi_history))
+err_tmi_fdc_history = np.degrees(np.array(err_tmi_fdc_history))
+err_tmi_fdc_maha_history = np.degrees(np.array(err_tmi_fdc_maha_history))
+err_tmi_fdc_inflate_history = np.degrees(np.array(err_tmi_fdc_inflate_history))
+err_tmi_fdc_inflate_nis_history = np.degrees(np.array(err_tmi_fdc_inflate_nis_history))
 diff_history = err_tmi_history - err_clean_history
+diff_fdc_history = err_tmi_fdc_history - err_clean_history
+diff_fdc_maha_history = err_tmi_fdc_maha_history - err_clean_history
+diff_fdc_inflate_history = err_tmi_fdc_inflate_history - err_clean_history
+diff_fdc_inflate_nis_history = err_tmi_fdc_inflate_nis_history - err_clean_history
 trace_P_clean_history = np.degrees(np.sqrt(np.sum(Pdiag_clean_history, axis=1)))
 trace_P_tmi_history = np.degrees(np.sqrt(np.sum(Pdiag_tmi_history, axis=1)))
 resid_clean_history = np.array(resid_clean_history)
 resid_tmi_history = np.array(resid_tmi_history)
+nis_clean_history = np.array(nis_clean_history)
+nis_tmi_history = np.array(nis_tmi_history)
+nis_maha_history = np.array(nis_maha_history)
+rejected_history = np.array(rejected_history)
+rejected_maha_history = np.array(rejected_maha_history)
+inflation_history = np.array(inflation_history)
+inflation_nis_history = np.array(inflation_nis_history)
 
 fig, axes = plt.subplots(5, 1, figsize=(10, 17), sharex=True)
 labels = ['error about b1', 'error about b2', 'error about b3']
@@ -277,3 +379,48 @@ print("  Clean: pre mean=%.5f std=%.5f | post mean=%.5f std=%.5f" %
 print("  TMI:   pre mean=%.5f std=%.5f | post mean=%.5f std=%.5f" %
       (np.mean(resid_tmi_history[pre_idx]), np.std(resid_tmi_history[pre_idx]),
        np.mean(resid_tmi_history[settle_idx]), np.std(resid_tmi_history[settle_idx])))
+
+print("\nNIS (d^2 = innovation.T @ S^-1 @ innovation, expect ~3.0 for a chi-squared(df=3) consistent filter)"
+      " -- pre-Nadir-Mode vs. post-switch steady state (TMI active, default dt=5s, aliased/non-phase-locked):")
+print("  Clean: pre mean=%.3f | post mean=%.3f" %
+      (np.mean(nis_clean_history[pre_idx]), np.mean(nis_clean_history[settle_idx])))
+print("  TMI:   pre mean=%.3f | post mean=%.3f" %
+      (np.mean(nis_tmi_history[pre_idx]), np.mean(nis_tmi_history[settle_idx])))
+
+print("\n--- Testing the 3 FDC variants (Euclidean 3sigma, Mahalanobis, R-inflation 2sigma) on TMI ---")
+print("Same gates that worked well on MTB/glint, now tried on TMI's small-and-aliased disturbance.")
+n_settle = np.sum(settle_idx)
+n_rejected = np.sum(rejected_history[settle_idx])
+n_rejected_maha = np.sum(rejected_maha_history[settle_idx])
+n_inflated = np.sum(inflation_history[settle_idx] > 1.0)
+n_inflated_nis = np.sum(inflation_nis_history[settle_idx] > 1.0)
+print("Euclidean 3sigma gate: rejected %d/%d post-switch steps" % (n_rejected, n_settle))
+print("Mahalanobis gate (d^2 > %.4f): rejected %d/%d post-switch steps" % (MAHA_THRESHOLD, n_rejected_maha, n_settle))
+print("R-inflation, Euclidean-driven (2sigma trigger): inflated sigma on %d/%d post-switch steps (mean ratio=%.3f)" %
+      (n_inflated, n_settle,
+       np.mean(inflation_history[settle_idx][inflation_history[settle_idx] > 1.0]) if n_inflated > 0 else 1.0))
+print("R-inflation, NIS-driven (ratio=max(1,NIS/3)): inflated sigma on %d/%d post-switch steps (mean ratio=%.3f)" %
+      (n_inflated_nis, n_settle,
+       np.mean(inflation_nis_history[settle_idx][inflation_nis_history[settle_idx] > 1.0]) if n_inflated_nis > 0 else 1.0))
+
+print("\nPost-switch steady-state error vs. truth [deg] -- clean vs. TMI under each variant:")
+print("  Clean:                    mean b1=%.4f b2=%.4f b3=%.4f" % tuple(np.mean(err_clean_history[settle_idx], axis=0)))
+print("  TMI, no FDC:              mean b1=%.4f b2=%.4f b3=%.4f" % tuple(np.mean(err_tmi_history[settle_idx], axis=0)))
+print("  TMI, Euclidean 3sigma FDC:mean b1=%.4f b2=%.4f b3=%.4f" % tuple(np.mean(err_tmi_fdc_history[settle_idx], axis=0)))
+print("  TMI, Mahalanobis FDC:     mean b1=%.4f b2=%.4f b3=%.4f" % tuple(np.mean(err_tmi_fdc_maha_history[settle_idx], axis=0)))
+print("  TMI, R-inflation (Euclidean): mean b1=%.4f b2=%.4f b3=%.4f" % tuple(np.mean(err_tmi_fdc_inflate_history[settle_idx], axis=0)))
+print("  TMI, R-inflation (NIS):   mean b1=%.4f b2=%.4f b3=%.4f" % tuple(np.mean(err_tmi_fdc_inflate_nis_history[settle_idx], axis=0)))
+
+diffs = {
+    'no FDC': diff_history,
+    'Euclidean 3sigma FDC': diff_fdc_history,
+    'Mahalanobis FDC': diff_fdc_maha_history,
+    'R-inflation (Euclidean)': diff_fdc_inflate_history,
+    'R-inflation (NIS)': diff_fdc_inflate_nis_history,
+}
+print("\nDiff from clean, post-switch steady state, ranked by norm (best to worst):")
+ranked = sorted(diffs.items(), key=lambda kv: np.linalg.norm(np.mean(kv[1][settle_idx], axis=0)))
+for rank, (name, hist) in enumerate(ranked, 1):
+    d = np.mean(hist[settle_idx], axis=0)
+    print("  #%d %-22s diff b1=%.4f b2=%.4f b3=%.4f  ||diff||=%.4f" %
+          (rank, name, d[0], d[1], d[2], np.linalg.norm(d)))
