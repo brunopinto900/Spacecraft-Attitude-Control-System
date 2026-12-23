@@ -4,8 +4,15 @@ tests. Each test's run_trial(seed) runs one full filter simulation with a fresh
 noise realization and returns windowed per-step NIS arrays (same windows each test
 already used for its own single-run report). This script runs N independent trials
 per test, pools the per-step NIS values across all trials within each window, and
-compares the pooled mean/spread against the chi-squared(df=3) consistency bound
-(expected mean = 3).
+compares the pooled mean/spread against the chi-squared(df=2) consistency bound
+(expected mean = 2) -- NOT df=3. A single 3-vector measurement's H=[v_hat x] has a
+rank-2 null space along v_hat itself, and the tangential noise model (n = eta x v)
+shares that exact null direction, so the innovation's component along v_hat is
+identically zero by construction -- the real information content, and hence NIS's
+true expected value, is 2 degrees of freedom, not 3 (see ATTITUDE_ESTIMATION_NOTES.md
+"Process Noise Q -- Derivation and the Monte Carlo NIS Consistency Check" for the
+worked derivation). The first version of this script used df=3 and flagged every
+clean filter as inconsistent -- that was the wrong target, not a filter bug.
 
 A single trial's windowed mean is itself a noisy estimate -- the whole point of
 doing this across many seeds instead of trusting one run.
@@ -22,7 +29,8 @@ import magnetometer_ephemeris_error_test as naverr_test
 import magnetometer_mtb_contamination_test as mtb_test
 import magnetometer_tmi_disturbance_test as tmi_test
 
-DF = 3  # innovation dimension (single 3-vector magnetometer measurement)
+DF = 2  # true information content of a single-vector measurement's innovation --
+        # NOT the raw 3-vector dimension; see module docstring
 EXPECTED = DF
 
 

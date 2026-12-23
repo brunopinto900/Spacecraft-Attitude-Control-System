@@ -532,6 +532,16 @@ a worked example (`v̂ = b2`, `H` and `S` go diagonal, middle term `ν2²/σ²` 
 `ν2 ≡ 0` identically for any noise draw). The filter isn't actually underconfident —
 the chi-squared(df=3) bound used in these tests' own comments was the wrong target.
 
+**Future extension: sweep noise level/altitude, not just seed.** The N=200 runs above
+all sweep the random seed under a FIXED, correctly-specified noise model (same
+`sigma` injected and assumed) — a calibration-consistency test. A different, useful
+axis: sweep the actual injected noise magnitude (or an altitude-dependent SNR
+degradation, directly modeling the TRMM boost-phase event above) while holding the
+filter's `R` fixed at its nominal value, and check whether the NIS-driven
+R-inflation FDC detects and compensates for the growing mismatch automatically, vs.
+a filter with no adaptive mechanism silently becoming miscalibrated as the real
+noise grows. Not implemented this session.
+
 ## Failure Mode Summary
 
 All documented/modeled failure modes in one table. "Classification" is bias/variance/both per the windowed mean/std diagnostic above; "N/A" marks system-level or `R`-mismatch cases that aren't a disturbance on `v_N`/`v_B` at all, so the classification doesn't apply.
