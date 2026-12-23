@@ -10,8 +10,89 @@ import matplotlib.pyplot as plt
 
 from main import MRP2DCM, mrp_to_quat_scalarLast
 from mekf_vs_ekf import angle_between_deg, quat_mul, quat_inv
+from config import INIT, SUN_MODE, NADIR_MODE, COMMS_MODE
 
 MODE_LABELS = {0: "INIT", 1: "SUN_MODE", 2: "NADIR_MODE", 3: "COMMS_MODE"}
+
+
+def plot_run_diagnostics(hist, label):
+    """Per-run diagnostic plots (one set per control-on-TRUTH / control-on-ESTIMATE
+    run) -- restored from the block that used to live inside run_simulation()'s own
+    PLOT_OFFLINE section before main.py was split into sim-loop-only + this script."""
+    t = hist['time']
+    attitudeError_DCM = np.array([MRP2DCM(e) for e in hist['attitudeError']])
+
+    plt.figure(figsize=(10, 5))
+    plt.subplot(2, 1, 1)
+    plt.plot(t, np.linalg.norm(hist['attitudeError'], axis=1))
+    plt.title("MRP Norm over Time [%s]" % label)
+    plt.ylabel("||sigma||")
+    plt.grid(True)
+    plt.subplot(2, 1, 2)
+    plt.plot(t, [np.trace(C) for C in attitudeError_DCM])
+    plt.title("Trace of Error DCM over Time [%s]" % label)
+    plt.xlabel("Time [s]")
+    plt.ylabel("trace(R_ref^T R_meas)")
+    plt.grid(True)
+    plt.tight_layout()
+
+    fig = plt.figure(figsize=(8, 8))
+    ax = fig.add_subplot(111, projection='3d')
+    pos_array = hist['inertialPosLEO']
+    ax.plot(pos_array[:, 0], pos_array[:, 1], pos_array[:, 2], 'b', label='Orbit')
+    ax.scatter([0], [0], [0], color='red', s=80, label='Earth')
+    ax.set_xlabel('X (km)'); ax.set_ylabel('Y (km)'); ax.set_zlabel('Z (km)')
+    ax.set_title('3D Orbit Visualization [%s]' % label)
+    ax.legend(); ax.grid(True); ax.set_box_aspect([1, 1, 1])
+
+    plt.figure(figsize=(10, 6))
+    plt.subplot(2, 1, 1)
+    plt.plot(t, hist['true_sigma'])
+    plt.title("MRP Attitude sigma_BN vs Time [%s]" % label)
+    plt.xlabel("Time (s)"); plt.ylabel("sigma"); plt.legend(['s1', 's2', 's3'])
+    plt.subplot(2, 1, 2)
+    plt.plot(t, hist['true_w'])
+    plt.title("Angular Rate omega_BN vs Time [%s]" % label)
+    plt.xlabel("Time (s)"); plt.ylabel("omega (rad/s)"); plt.legend(['w1', 'w2', 'w3'])
+    plt.tight_layout()
+
+    plt.figure(figsize=(10, 6))
+    plt.subplot(2, 1, 1)
+    plt.plot(t, hist['attitudeError'])
+    plt.title("MRP sigma_BR Error vs Time [%s]" % label)
+    plt.xlabel("Time (s)"); plt.ylabel("sigma"); plt.legend(['s1', 's2', 's3'])
+    plt.subplot(2, 1, 2)
+    plt.plot(t, hist['angularVelError'])
+    plt.title("Angular Rate Error omega_BR vs Time [%s]" % label)
+    plt.xlabel("Time (s)"); plt.ylabel("omega (rad/s)"); plt.legend(['w1', 'w2', 'w3'])
+    plt.tight_layout()
+
+    plt.figure()
+    plt.plot(t, hist['mode'], drawstyle='steps-post')
+    plt.title("Vehicle Mode History vs Time [%s]" % label)
+    plt.xlabel("Time (s)"); plt.ylabel("Mode"); plt.grid(True)
+    plt.yticks([INIT, SUN_MODE, NADIR_MODE, COMMS_MODE], ["INIT", "SUN_MODE", "NADIR_MODE", "COMMS_MODE"])
+
+    plt.figure(figsize=(8, 4))
+    plt.plot(t, hist['control'])
+    plt.title("Control Torque over Time [%s]" % label)
+    plt.xlabel("Time (s)"); plt.ylabel("Torque (N.m)"); plt.legend(['t1', 't2', 't3'])
+    plt.tight_layout()
+
+    plt.figure(figsize=(10, 6))
+    plt.subplot(2, 1, 1)
+    plt.plot(t, hist['true_sigma'], '-', label=['s1 true', 's2 true', 's3 true'])
+    plt.gca().set_prop_cycle(None)
+    plt.plot(t, hist['est_sigma'], '--', label=['s1 est', 's2 est', 's3 est'])
+    plt.title("MEKF Estimated vs True MRP Attitude [%s]" % label)
+    plt.xlabel("Time (s)"); plt.ylabel("sigma"); plt.legend()
+    plt.subplot(2, 1, 2)
+    plt.plot(t, hist['true_w'], '-', label=['w1 true', 'w2 true', 'w3 true'])
+    plt.gca().set_prop_cycle(None)
+    plt.plot(t, hist['est_w'], '--', label=['w1 est', 'w2 est', 'w3 est'])
+    plt.title("MEKF Estimated vs True Angular Rate [%s]" % label)
+    plt.xlabel("Time (s)"); plt.ylabel("omega (rad/s)"); plt.legend()
+    plt.tight_layout()
 
 
 def load_log(path):
@@ -19,7 +100,7 @@ def load_log(path):
     n = len(df)
     hist = {'time': df['time'].values, 'mode': df['mode'].values.astype(int)}
     for name in ['true_sigma', 'true_w', 'est_sigma', 'est_w', 'attitudeError',
-                 'angularVelError', 'control', 'v_N', 'v_B']:
+                 'angularVelError', 'control', 'v_N', 'v_B', 'inertialPosLEO']:
         hist[name] = df[['%s_%d' % (name, i) for i in range(3)]].values
     hist['reference_DCM'] = df[['reference_DCM_%d' % i for i in range(9)]].values.reshape(n, 3, 3)
     return hist
@@ -77,6 +158,11 @@ def main():
         u_norm = np.linalg.norm(hist['control'], axis=1)
         print("control effort ||u|| [%s]: max %.3e | min %.3e | mean %.3e" %
               (label, np.max(u_norm), np.min(u_norm), np.mean(u_norm)))
+
+    # Per-run diagnostics (7 figures each, restored from the original run_simulation
+    # plotting block) -- one set for control-on-TRUTH, one for control-on-ESTIMATE.
+    plot_run_diagnostics(hist_true, "control on TRUTH")
+    plot_run_diagnostics(hist_est, "control on ESTIMATE")
 
     # Plot 1: attitude error norm + control torque norm, true vs estimate
     plt.figure(figsize=(10, 6))

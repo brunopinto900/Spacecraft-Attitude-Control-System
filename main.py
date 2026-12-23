@@ -964,6 +964,7 @@ def run_simulation(use_estimate_for_control=True, seed=0):
         'reference_DCM': np.array(reference_attitude_DCM_history),
         'v_N': np.array(v_N_history),
         'v_B': np.array(v_B_history),
+        'inertialPosLEO': np.array(inertialPosLEO_history),
     }
 
 
@@ -977,7 +978,7 @@ def save_log_csv(hist, path):
         'mode': hist['mode'],
     }
     for name in ['true_sigma', 'true_w', 'est_sigma', 'est_w', 'attitudeError',
-                 'angularVelError', 'control', 'v_N', 'v_B']:
+                 'angularVelError', 'control', 'v_N', 'v_B', 'inertialPosLEO']:
         arr = hist[name]
         for i in range(3):
             cols['%s_%d' % (name, i)] = arr[:, i]
