@@ -137,7 +137,15 @@ def DCM2MRP(matrix):
     s1 = constant * (matrix[1, 2] - matrix[2, 1])
     s2 = constant * (matrix[2, 0] - matrix[0, 2])
     s3 = constant * (matrix[0, 1] - matrix[1, 0])
-    return np.array([s1, s2, s3])
+    sigma = np.array([s1, s2, s3])
+    # Shadow-set switch: keep the principal (short-rotation) MRP, |sigma| <= 1.
+    # Without this, calculateError()'s beta_BR can exceed 1 whenever the relative
+    # rotation crosses 180deg, and the control law then regulates toward the long
+    # way around instead of the short one.
+    norm_sq = np.dot(sigma, sigma)
+    if norm_sq > 1.0:
+        sigma = -sigma / norm_sq
+    return sigma
 
 # -------------------------
 # DCM -> MRP
@@ -909,6 +917,14 @@ def run_simulation(use_estimate_for_control=True, seed=0):
         x_t1 = RK4(dynamics, x_t0, u, time, DT_EST)
         sigma_BN = x_t1[:3]
         w_BN_B = x_t1[-3:]
+
+        # Shadow-set switch: the raw MRP kinematics ODE has no notion of the
+        # principal/shadow branch, so without this sigma_BN's magnitude grows
+        # unbounded (same physical attitude, just the "long way around" branch)
+        # while everything that goes through DCM2MRP stays on the bounded one.
+        sigma_BN_norm_sq = np.dot(sigma_BN, sigma_BN)
+        if sigma_BN_norm_sq > 1.0:
+            sigma_BN = -sigma_BN / sigma_BN_norm_sq
 
         # Store data for visualization and debugging
         mode_history.append(mode)
