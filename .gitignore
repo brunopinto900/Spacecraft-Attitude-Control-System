@@ -2,3 +2,5 @@ references/
 __pycache__/
 \spacecraft
 INTERVIEW_PREP.md
+log_control_on_estimate.csv
+log_control_on_truth.csv

@@ -1,4 +1,5 @@
 import numpy as np
+import pandas as pd
 import matplotlib.pyplot as plt
 from mpl_toolkits.mplot3d import Axes3D
 from matplotlib.animation import FuncAnimation
@@ -197,7 +198,7 @@ def mekf_step(filt, w_BN_B_true, v_N_inertial, sigma_BN_true, dt, rng):
         dt, rng       : timestep, numpy Generator for noise draws
 
     Returns:
-        sigma_BN_est, w_BN_B_est
+        sigma_BN_est, w_BN_B_est, v_B_meas
     """
     gyro_noise = rng.normal(0.0, SIGMA_GYRO / np.sqrt(dt), 3) if NOISE_ENABLED else np.zeros(3)
     gyro_bias_true = TRUE_GYRO_BIAS if DISTURBANCES_ENABLED else np.zeros(3)
@@ -215,7 +216,7 @@ def mekf_step(filt, w_BN_B_true, v_N_inertial, sigma_BN_true, dt, rng):
 
     sigma_BN_est = quat_scalarLast_to_mrp(filt.q)
     w_BN_B_est = w_meas - filt.b  # bias-corrected rate estimate
-    return sigma_BN_est, w_BN_B_est
+    return sigma_BN_est, w_BN_B_est, v_B_meas
 
 def calculateError(measured_body_attitude_mrp,
                   measured_angular_velocity,
@@ -823,8 +824,23 @@ def run_simulation(use_estimate_for_control=True, seed=0):
     inertialPosLEO_history = [ inertialPosLEO ]
     inertialPosGEO_history = [ inertialPosGEO ]
 
+    v_N_initial = -inertialPosLEO / np.linalg.norm(inertialPosLEO)
+    v_N_history = [v_N_initial]
+    v_B_history = [A_of_q(mrp_to_quat_scalarLast(sigma_BN)) @ v_N_initial]
+
     time_history = [0]
-    
+
+    # Multi-rate loop: estimator/physics run at DT_EST (fast -- gyro sampling and
+    # predict()'s constant-w-over-dt assumption need the short window); the control
+    # law only recomputes u every DT_CTRL (slow), holding it constant (zero-order
+    # hold) in between -- matching a real flight computer's separate ADCS/guidance
+    # cadences, instead of running everything at one rate.
+    DT_EST = 0.1
+    DT_CTRL = dt
+    steps_per_ctrl = max(1, round(DT_CTRL / DT_EST))
+    u = np.array([0.0, 0.0, 0.0])
+    step_count = 0
+
     while(time < simTime):
 
         #if(time % 100 == 0):
@@ -834,8 +850,8 @@ def run_simulation(use_estimate_for_control=True, seed=0):
         # used as the MEKF's single vector measurement (no sensor-specific model needed
         # for this wiring exercise; NOISE_ENABLED/DISTURBANCES_ENABLED gate everything else).
         v_N_inertial = -inertialPosLEO / np.linalg.norm(inertialPosLEO)
-        estimated_body_attitude_mrp, estimated_angular_velocity = mekf_step(
-            filt, w_BN_B, v_N_inertial, sigma_BN, dt, rng)
+        estimated_body_attitude_mrp, estimated_angular_velocity, v_B_meas = mekf_step(
+            filt, w_BN_B, v_N_inertial, sigma_BN, DT_EST, rng)
 
         # Control law closes the loop on either the MEKF estimate or the true state,
         # depending on use_estimate_for_control -- the MEKF itself always runs either way.
@@ -863,7 +879,7 @@ def run_simulation(use_estimate_for_control=True, seed=0):
                 measured_angular_velocity,
                 reference_attitude_DCM,
                 reference_angular_velocity)
-        
+
         elif(mode==NADIR_MODE): # Science
             reference_attitude_DCM = Nadir2Inertial(time)
             reference_angular_velocity = computeAngularVelocityNadir(time)
@@ -879,26 +895,27 @@ def run_simulation(use_estimate_for_control=True, seed=0):
                 measured_angular_velocity,
                 reference_attitude_DCM,
                 reference_angular_velocity)
-            
-        # Calculate Control Input
-        P = np.max(I_b * (2/120))
-        K = (P**2) / I_b[1, 1]
-       
-        u = -K * attitudeError - P * angularVelError
+
+        # Calculate Control Input -- only every steps_per_ctrl fast steps; held
+        # constant (zero-order hold) otherwise, matching DT_CTRL cadence.
+        if step_count % steps_per_ctrl == 0:
+            P = np.max(I_b * (2/120))
+            K = (P**2) / I_b[1, 1]
+            u = -K * attitudeError - P * angularVelError
         control_history.append(u)
 
         # Propagate Spacecraft Dynamics
         x_t0 = np.hstack((sigma_BN, w_BN_B))
-        x_t1 = RK4(dynamics, x_t0, u, time, dt)
+        x_t1 = RK4(dynamics, x_t0, u, time, DT_EST)
         sigma_BN = x_t1[:3]
-        w_BN_B = x_t1[-3:] 
+        w_BN_B = x_t1[-3:]
 
         # Store data for visualization and debugging
         mode_history.append(mode)
         attitudeError_history.append(attitudeError)
         attitudeError_DCM_history.append(MRP2DCM(attitudeError))
         angularVelError_history.append(angularVelError)
-        
+
         reference_attitude_DCM_history.append(reference_attitude_DCM)
         reference_sigma_history.append( DCM2MRP(reference_attitude_DCM))
         reference_angularVel_history.append(reference_angular_velocity)
@@ -907,16 +924,19 @@ def run_simulation(use_estimate_for_control=True, seed=0):
         measured_angularVel_history.append(w_BN_B)
         estimated_sigma_history.append(estimated_body_attitude_mrp)
         estimated_angularVel_history.append(estimated_angular_velocity)
+        v_N_history.append(v_N_inertial)
+        v_B_history.append(v_B_meas)
 
         # Propagate time
-        time = time + dt
+        time = time + DT_EST
         time_history.append(time)
+        step_count += 1
 
         # Propagate dynamics (theta - mean anomaly). Idealized two-body circular orbit (no
         # J2/drag/third-body) -- some model error is irreducible, which is what estimation
         # (not a "more complete" propagation model) is for. See README Model Fidelity.
-        angles_LEO += np.array([0,0, theta_dot_LEO*dt]) #Ω,i,θ(t), in radians
-        angles_GEO += np.array([0,0, theta_dot_GEO*dt]) #Ω,i,θ(t), in radians
+        angles_LEO += np.array([0,0, theta_dot_LEO*DT_EST]) #Ω,i,θ(t), in radians
+        angles_GEO += np.array([0,0, theta_dot_GEO*DT_EST]) #Ω,i,θ(t), in radians
         angles_LEO = wrap_angle_rad_2pi(angles_LEO)
         angles_GEO = wrap_angle_rad_2pi(angles_GEO)
 
@@ -929,124 +949,7 @@ def run_simulation(use_estimate_for_control=True, seed=0):
         inertialPosLEO_history.append(inertialPosLEO)
         inertialPosGEO_history.append(inertialPosGEO)
 
-    if(SHOW_ATTITUDE):
-        animate_orbit_and_attitude(inertialPosLEO_history, reference_attitude_DCM_history,measured_DCM_history, mode_history, time_history)
-    
-    # Plot
-    if(PLOT_OFFLINE):
-
-        # Plot
-        plt.figure(figsize=(10,5))
-
-        # MRP norm
-        plt.subplot(2,1,1)
-        plt.plot(time_plot, np.linalg.norm(attitudeError_history, axis=1))
-        plt.title("MRP Norm over Time")
-        plt.ylabel("||σ||")
-        plt.grid(True)
-
-        # DCM error trace
-        plt.subplot(2,1,2)
-        race_Rerr = [np.trace(dcm_err) for dcm_err in attitudeError_DCM_history]
-        plt.plot(time_plot, race_Rerr)
-        plt.title("Trace of Error DCM over Time")
-        plt.xlabel("Time [s]")
-        plt.ylabel("trace(R_ref^T R_meas)")
-        plt.grid(True)
-
-        plt.tight_layout()
-
-        fig = plt.figure(figsize=(8, 8))
-        ax = fig.add_subplot(111, projection='3d')
-        pos_array = np.array(inertialPosLEO_history)
-        print(pos_array.shape)
-        ax.plot(pos_array[:,0], pos_array[:,1], pos_array[:,2], 'b', label='Orbit')
-        ax.scatter([0], [0], [0], color='red', s=80, label='Earth')
-        # Formatting
-        ax.set_xlabel('X (km)')
-        ax.set_ylabel('Y (km)')
-        ax.set_zlabel('Z (km)')
-        ax.set_title('3D Orbit Visualization')
-        ax.legend()
-        ax.grid(True)
-        ax.set_box_aspect([1,1,1])
-
-        plt.figure(figsize=(10,6))
-        plt.subplot(2,1,1)
-        plt.plot(time_plot, measured_sigma_history)
-        plt.title("MRP Attitude σ_BN vs Time")
-        plt.xlabel("Time (s)")
-        plt.ylabel("σ")
-        plt.legend(['σ1','σ2','σ3'])
-        plt.subplot(2,1,2)
-        plt.plot(time_plot, measured_angularVel_history)
-        plt.title("Angular Rate ω_BN vs Time")
-        plt.xlabel("Time (s)")
-        plt.ylabel("ω (rad/s)")
-        plt.legend(['ω1','ω2','ω3'])
-        plt.tight_layout()
-
-        plt.figure(figsize=(10,6))
-        plt.subplot(2,1,1)
-        plt.plot(time_plot, attitudeError_history)
-        plt.title("MRP σ_BR Error vs Time")
-        plt.xlabel("Time (s)")
-        plt.ylabel("σ")
-        plt.legend(['σ1','σ2','σ3'])
-        plt.subplot(2,1,2)
-        plt.plot(time_plot, angularVelError_history)
-        plt.title("Angular Rate Error ω_BR vs Time")
-        plt.xlabel("Time (s)")
-        plt.ylabel("ω (rad/s)")
-        plt.legend(['ω1','ω2','ω3'])
-        plt.tight_layout()
-
-        plt.figure()
-        plt.plot(time_plot, mode_history, drawstyle='steps-post')  # optional: step plot for discrete modes
-        plt.title("Vehicle Mode History vs Time")
-        plt.xlabel("Time (s)")
-        plt.ylabel("Mode")
-        plt.grid(True)
-        # Set y-ticks with mode labels
-        plt.yticks(
-            [INIT, SUN_MODE, NADIR_MODE, COMMS_MODE], 
-            ["INIT", "SUN_MODE", "NADIR_MODE", "COMMS_MODE"]
-        )
-    
-        plt.figure(figsize=(8,4))
-        plt.plot(time_plot, control_history)
-        plt.title("Control Torque over Time")
-        plt.xlabel("Time (s)")
-        plt.ylabel("Torque (N·m)")
-        plt.legend(['τ1','τ2','τ3'])
-        plt.tight_layout()
-
-        # Estimated (MEKF) vs ground truth
-        plt.figure(figsize=(10,6))
-        plt.subplot(2,1,1)
-        plt.plot(time_plot, measured_sigma_history, '-', label=['σ1 true','σ2 true','σ3 true'])
-        plt.gca().set_prop_cycle(None)
-        plt.plot(time_plot, estimated_sigma_history, '--', label=['σ1 est','σ2 est','σ3 est'])
-        plt.title("MEKF Estimated vs True MRP Attitude")
-        plt.xlabel("Time (s)")
-        plt.ylabel("σ")
-        plt.legend()
-        plt.subplot(2,1,2)
-        plt.plot(time_plot, measured_angularVel_history, '-', label=['ω1 true','ω2 true','ω3 true'])
-        plt.gca().set_prop_cycle(None)
-        plt.plot(time_plot, estimated_angularVel_history, '--', label=['ω1 est','ω2 est','ω3 est'])
-        plt.title("MEKF Estimated vs True Angular Rate")
-        plt.xlabel("Time (s)")
-        plt.ylabel("ω (rad/s)")
-        plt.legend()
-        plt.tight_layout()
-
     print("SIMULATION ENDED")
-    if(ANIM_3D):
-        print("ANIMATING")
-        ani = animate(inertialPosLEO_history, inertialPosGEO_history, measured_DCM_history, attitudeError_DCM_history, mode_history, dt)
-        print("ANIMATION ENDED")
-        print("END")
 
     return {
         'time': np.array(time_history),
@@ -1059,113 +962,37 @@ def run_simulation(use_estimate_for_control=True, seed=0):
         'angularVelError': np.array(angularVelError_history),
         'control': np.array(control_history),
         'reference_DCM': np.array(reference_attitude_DCM_history),
+        'v_N': np.array(v_N_history),
+        'v_B': np.array(v_B_history),
     }
 
 
-def dcm_angle_deg(C1, C2):
-    """Rotation angle (deg) between two DCMs via trace(C1 @ C2.T) = 1 + 2*cos(theta).
-    Built from DCMs directly -- no quaternion sign ambiguity, no MRP shadow-set
-    singularity -- so this is a second, independent coordinate-free check against
-    angle_between_deg()."""
-    C_rel = C1 @ C2.T
-    cos_theta = np.clip((np.trace(C_rel) - 1.0) / 2.0, -1.0, 1.0)
-    return np.degrees(np.arccos(cos_theta))
-
-
-def quat_identity_error_deg(q_est, q_true):
-    """Error quaternion de = q_est (x) q_true^-1. If q_est == q_true (up to the
-    double-cover sign), de's vector part is ~0 and |de_w| ~1 -- i.e. de is the
-    identity (0,0,0,+-1), scalar-last. Returns (angle_deg, vector_part_norm)."""
-    de = quat_mul(q_est, quat_inv(q_true))
-    angle_deg = np.degrees(2.0 * np.arccos(np.clip(np.abs(de[3]), 0.0, 1.0)))
-    return angle_deg, np.linalg.norm(de[:3])
+def save_log_csv(hist, path):
+    """Flatten one run_simulation() history dict into a CSV log. All analysis and
+    plotting lives in analyze_main_results.py, which reads these logs back in --
+    main.py's only job is to run the loop and write the data."""
+    n = len(hist['time'])
+    cols = {
+        'time': hist['time'],
+        'mode': hist['mode'],
+    }
+    for name in ['true_sigma', 'true_w', 'est_sigma', 'est_w', 'attitudeError',
+                 'angularVelError', 'control', 'v_N', 'v_B']:
+        arr = hist[name]
+        for i in range(3):
+            cols['%s_%d' % (name, i)] = arr[:, i]
+    ref_dcm = hist['reference_DCM'].reshape(n, 9)
+    for i in range(9):
+        cols['reference_DCM_%d' % i] = ref_dcm[:, i]
+    pd.DataFrame(cols).to_csv(path, index=False)
+    print("wrote %s (%d rows)" % (path, n))
 
 
 def main():
     hist_est = run_simulation(use_estimate_for_control=True)
     hist_true = run_simulation(use_estimate_for_control=False)
-
-    # Validation: with NOISE_ENABLED=True, DISTURBANCES_ENABLED=False, true and
-    # estimated attitude should track each other to within the MEKF's expected
-    # steady-state estimation error (sensor/gyro noise driven), not float precision.
-    max_sigma_diff = np.max(np.abs(hist_est['true_sigma'] - hist_est['est_sigma']))
-
-    q_true_hist = [mrp_to_quat_scalarLast(s) for s in hist_est['true_sigma']]
-    q_est_hist = [mrp_to_quat_scalarLast(s) for s in hist_est['est_sigma']]
-
-    # Three independent coordinate-free comparisons of the same true-vs-estimated
-    # attitude -- MRP component diff is coordinate-singular at |sigma|=1 (180deg
-    # relative rotation), so none of these three should be, and they should agree:
-    angle_err_deg = np.array([angle_between_deg(t, e) for t, e in zip(q_true_hist, q_est_hist)])
-    dcm_angle_err_deg = np.array([
-        dcm_angle_deg(MRP2DCM(s_t), MRP2DCM(s_e))
-        for s_t, s_e in zip(hist_est['true_sigma'], hist_est['est_sigma'])
-    ])
-    quat_err = [quat_identity_error_deg(e, t) for e, t in zip(q_est_hist, q_true_hist)]
-    quat_err_angle_deg = np.array([a for a, _ in quat_err])
-    quat_err_vecnorm = np.array([v for _, v in quat_err])
-
-    print("\n--- MEKF integration validation (NOISE_ENABLED=%s, DISTURBANCES_ENABLED=%s) ---" %
-          (NOISE_ENABLED, DISTURBANCES_ENABLED))
-    print("max |true_sigma - est_sigma| (raw MRP components): %.3e" % max_sigma_diff)
-    print("quaternion dot-product angle error:   max %.3e deg | mean %.3e deg" %
-          (np.max(angle_err_deg), np.mean(angle_err_deg)))
-    print("DCM trace angle error:                max %.3e deg | mean %.3e deg" %
-          (np.max(dcm_angle_err_deg), np.mean(dcm_angle_err_deg)))
-    print("quat_mul(est, inv(true)) angle error: max %.3e deg | mean %.3e deg" %
-          (np.max(quat_err_angle_deg), np.mean(quat_err_angle_deg)))
-    print("quat_mul(est, inv(true)) vector-part norm (0 if identical attitude): max %.3e | mean %.3e" %
-          (np.max(quat_err_vecnorm), np.mean(quat_err_vecnorm)))
-
-    for label, hist in [('control on TRUTH', hist_true), ('control on ESTIMATE', hist_est)]:
-        u_norm = np.linalg.norm(hist['control'], axis=1)
-        print("control effort ||u|| [%s]: max %.3e | min %.3e | mean %.3e" %
-              (label, np.max(u_norm), np.min(u_norm), np.mean(u_norm)))
-
-    if PLOT_OFFLINE:
-        plt.figure(figsize=(10, 6))
-        plt.subplot(2, 1, 1)
-        plt.plot(hist_true['time'], np.linalg.norm(hist_true['attitudeError'], axis=1), label='control on TRUTH')
-        plt.plot(hist_est['time'], np.linalg.norm(hist_est['attitudeError'], axis=1), '--', label='control on ESTIMATE')
-        plt.title("Attitude error norm ||sigma_BR|| -- control on true vs. estimated state")
-        plt.xlabel("Time (s)")
-        plt.ylabel("||sigma||")
-        plt.legend()
-        plt.grid(True)
-        plt.subplot(2, 1, 2)
-        plt.plot(hist_true['time'], np.linalg.norm(hist_true['control'], axis=1), label='control on TRUTH')
-        plt.plot(hist_est['time'], np.linalg.norm(hist_est['control'], axis=1), '--', label='control on ESTIMATE')
-        plt.title("Control torque norm -- control on true vs. estimated state")
-        plt.xlabel("Time (s)")
-        plt.ylabel("||u|| (N.m)")
-        plt.legend()
-        plt.grid(True)
-        plt.tight_layout()
-
-        # Physical pointing performance: trace(C_BR) using the TRUE attitude against
-        # the reference, regardless of what the controller used internally -- this is
-        # what actually matters (the true physical body-to-reference alignment), not
-        # the controller's belief about it.
-        trace_BR_true = np.array([
-            np.trace(MRP2DCM(s) @ C_ref.T)
-            for s, C_ref in zip(hist_true['true_sigma'], hist_true['reference_DCM'])
-        ])
-        trace_BR_est = np.array([
-            np.trace(MRP2DCM(s) @ C_ref.T)
-            for s, C_ref in zip(hist_est['true_sigma'], hist_est['reference_DCM'])
-        ])
-        plt.figure(figsize=(10, 4))
-        plt.plot(hist_true['time'], trace_BR_true, label='control on TRUTH')
-        plt.plot(hist_est['time'], trace_BR_est, '--', label='control on ESTIMATE')
-        plt.axhline(3.0, color='k', linewidth=0.8, linestyle=':', label='trace=3 (perfect alignment)')
-        plt.title("trace(C_body @ C_ref^T) -- TRUE physical body-to-reference alignment")
-        plt.xlabel("Time (s)")
-        plt.ylabel("trace(C_BR)")
-        plt.legend()
-        plt.grid(True)
-        plt.tight_layout()
-
-        plt.show()
+    save_log_csv(hist_est, "log_control_on_estimate.csv")
+    save_log_csv(hist_true, "log_control_on_truth.csv")
 
 
 # __name__

@@ -437,6 +437,23 @@ a 3σ spec by 3 is the difference between a well- and badly-calibrated filter.
 [CubeIR](https://www.cubespace.co.za/products/adcs-components/cube-ir/) ·
 [Solar MEMS HSNS](https://satsearch.co/products/solarmems-hsns-horizon-sensor-for-nanosatellites)
 
+## main.py Integration — True vs. Estimated, with Datasheet-Grounded Noise
+
+Full closed-loop run with `NOISE_ENABLED=True` using the STIM300/CubeSpace-derived
+`SIGMA_GYRO`/`SIGMA_SENSOR` values above (`DISTURBANCES_ENABLED=False`, no bias/misalignment).
+
+![Attitude error and control torque, true vs estimated](mekf_noise_attitude_control_comparison.png)
+![True physical body-to-reference alignment](mekf_trace_BR_physical_alignment.png)
+![Attitude error vs control torque vs mission mode](mekf_error_vs_control_mode_correlation.png)
+
+Mean quaternion angle error 0.57°, max 3.24°. Control effort (`||u||`) was nearly
+identical whether the controller closed the loop on the true state or the MEKF estimate.
+Visually correlating the error plot against control torque and mission-mode transitions
+(3rd plot) shows the error spikes line up exactly with the control-torque spikes at every
+mode transition, decaying back down between transitions — consistent with `predict()`'s
+constant-angular-velocity-over-`dt` assumption lagging behind the actual control-induced
+angular acceleration until the next gyro sample catches up.
+
 ## Failure Mode Summary
 
 All documented/modeled failure modes in one table. "Classification" is bias/variance/both per the windowed mean/std diagnostic above; "N/A" marks system-level or `R`-mismatch cases that aren't a disturbance on `v_N`/`v_B` at all, so the classification doesn't apply.
