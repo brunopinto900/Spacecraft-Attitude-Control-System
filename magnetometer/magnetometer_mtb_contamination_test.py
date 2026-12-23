@@ -387,3 +387,66 @@ print("  MTB, Mahalanobis FDC (gated, so NIS is computed pre-gate every step reg
 
 print("\nInjected pulse: %.0f nT, duration %.0fs, start t=%.1fs (not from the paper -- see docstring)" %
       (DELTA_B, PULSE_DURATION, PULSE_START))
+
+
+def run_trial(seed):
+    """One Monte Carlo trial: own rng/filters, clean + mtb (no FDC) only -- the FDC
+    variants aren't needed for the consistency check. Returns quiet-window and
+    pulse-window per-step NIS for both filters."""
+    q_true = np.array([0.0, 0.0, 0.0, 1.0])
+    q_hat0 = quat_mul(delta_q(err_axis * 10 * DEG), q_true)
+    mekf_clean = MEKF(q_hat0.copy(), sigma0=0.5 * DEG)
+    mekf_mtb = MEKF(q_hat0.copy(), sigma0=0.5 * DEG)
+    rng = np.random.default_rng(seed)
+
+    t_hist = np.zeros(n_steps + 1)
+    nis_clean = np.zeros(n_steps + 1)
+    nis_mtb = np.zeros(n_steps + 1)
+
+    for step in range(1, n_steps + 1):
+        t = step * dt
+        t_hist[step] = t
+        q_true = transition(np.zeros(3), dt) @ q_true
+        q_true /= np.linalg.norm(q_true)
+
+        w_gyro = rng.normal(0.0, sigma_g / np.sqrt(dt), 3)
+        mekf_clean.predict(w=w_gyro, dt=dt, sigma_g=sigma_g)
+        mekf_mtb.predict(w=w_gyro, dt=dt, sigma_g=sigma_g)
+
+        B_N = field_vector(t)
+        v_N = B_N / np.linalg.norm(B_N)
+        B_true_body = A_of_q(q_true) @ B_N
+        B_contam = B_true_body + mtb_disturbance(t)
+        v_B_true_dir = B_true_body / np.linalg.norm(B_true_body)
+        v_B_contam_dir = B_contam / np.linalg.norm(B_contam)
+
+        noise = rng.normal(0.0, sigma_mag, 3)
+        v_B_clean = v_B_true_dir + np.cross(noise, v_B_true_dir)
+        v_B_clean /= np.linalg.norm(v_B_clean)
+        v_B_mtb = v_B_contam_dir + np.cross(noise, v_B_contam_dir)
+        v_B_mtb /= np.linalg.norm(v_B_mtb)
+
+        v_B_pred = A_of_q(mekf_clean.q) @ v_N
+        innov_clean = v_B_clean - v_B_pred
+        H_clean = skew(v_B_pred)
+        S_clean = H_clean @ mekf_clean.P @ H_clean.T + sigma_mag**2 * np.eye(3)
+        nis_clean[step] = innov_clean @ np.linalg.inv(S_clean) @ innov_clean
+
+        v_B_pred_mtb = A_of_q(mekf_mtb.q) @ v_N
+        innov_mtb = v_B_mtb - v_B_pred_mtb
+        H_mtb = skew(v_B_pred_mtb)
+        S_mtb = H_mtb @ mekf_mtb.P @ H_mtb.T + sigma_mag**2 * np.eye(3)
+        nis_mtb[step] = innov_mtb @ np.linalg.inv(S_mtb) @ innov_mtb
+
+        mekf_clean.correct(v_B_clean, v_N, sigma_mag)
+        mekf_mtb.correct(v_B_mtb, v_N, sigma_mag)
+
+    pulse_idx = (t_hist >= PULSE_START) & (t_hist < PULSE_START + PULSE_DURATION)
+    quiet_idx = ~pulse_idx
+    quiet_idx &= (t_hist > 0.1 * period)
+    quiet_idx[0] = False  # drop the t=0 placeholder row
+
+    return {
+        'clean': {'quiet': nis_clean[quiet_idx], 'pulse': nis_clean[pulse_idx]},
+        'mtb': {'quiet': nis_mtb[quiet_idx], 'pulse': nis_mtb[pulse_idx]},
+    }

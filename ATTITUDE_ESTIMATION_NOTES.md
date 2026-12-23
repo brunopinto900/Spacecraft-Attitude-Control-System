@@ -228,7 +228,7 @@ So a disturbance can be strongly biased and still sail straight past every gate 
 
 *Why the paper reports gyro bias oscillating, not just attitude error* [1, p. 6]: TRMM's real filter carries a gyro-drift-bias state alongside attitude, and `P`'s off-diagonal terms correlate the two (attitude error integrates bias every propagation step). A single bad glint correction can't be cleanly attributed to "attitude is wrong" vs. "bias is wrong" in the moment, so the Kalman gain nudges *both* — not because the true bias changed, but because the estimate gets misattributed. Since glint recurs at the same orbital phase every orbit, the bias estimate gets kicked the same way each cycle and relaxes back in between — periodic kick + relaxation = oscillation at orbit period. This project's own `MEKF` (used just above) has no bias state at all (`P` is attitude-only, 3×3), so this specific leak isn't reproducible with it — but the fix is identical either way: reject the whole measurement via a residual/innovation gate so nothing, attitude or bias, gets updated from a bad reading to begin with.
 
-**Introducing a real bias-estimating filter (`MEKFBias` in `mekf_vs_ekf.py`, `sun_sensor_fov_edge_glint_bias_test.py`).** Added a second MEKF variant with `x=[δθ, Δb]` (6-state, Crassidis & Markley [2] Ch. 7 formulation) specifically to stop discussing the bias-leak mechanism conceptually and actually measure it — the plain `MEKF` above has no bias state at all, so it structurally could never reproduce it. A true (unknown-to-the-filter) constant gyro bias is injected so there's something real to estimate; same five-filter comparison as the plain-MEKF glint test above, same glint geometry (1.5°, 10s).
+**Introducing a real bias-estimating filter (`MEKFBias` in `mekf_vs_ekf.py`, `sun_sensor_fov_edge_glint_bias_test.py`).** Added a second MEKF variant with `x=[δθ, Δb]` (6-state, Crassidis & Markley [2]) specifically to stop discussing the bias-leak mechanism conceptually and actually measure it — the plain `MEKF` above has no bias state at all, so it structurally could never reproduce it. A true (unknown-to-the-filter) constant gyro bias is injected so there's something real to estimate; same five-filter comparison as the plain-MEKF glint test above, same glint geometry (1.5°, 10s).
 
 *Two bugs caught and fixed before the result was trustworthy, both worth keeping in mind for any future bias-state work:*
 1. **Inconsistent initialization.** Constructing the filters with the class default `sigma_b0=0.0` tells the filter it's *certain* the bias is exactly zero despite the true bias being nonzero. Verified consequence: the Kalman gain can barely touch a bias state `P` claims is already known perfectly, so the filter can only compensate the real bias through continuous attitude-only correction — fine for the ungated filters, but catastrophic once a hard FDC gate is added (next bug). Fixed by giving `sigma_b0` a realistic nonzero prior (`0.001 rad/s`, same order as the injected true bias).
@@ -476,6 +476,61 @@ pointing-accuracy cost. Not fixed here.
 controlled detail, and estimation and control are designed/tested independently by intent —
 wiring a disturbance into the full closed-loop sim would mostly re-demonstrate the same
 mechanism with more moving parts, not add new information.
+
+## Process Noise Q — Derivation and the Monte Carlo NIS Consistency Check
+
+**Q, with vs. without a bias state.** The plain `MEKF` class (no bias state) uses
+`Q = sigma_g² · dt · I(3)` — the direct angle-random-walk term, nothing else.
+`MEKFBias` (6-state, `[dtheta, bias]`) uses the fuller, coupled form, since
+`dtheta_dot` includes a `-db` term (bias noise leaks into the attitude error through
+that coupling):
+
+```
+Q[:3,:3] = sigma_v²·dt + sigma_u²·dt³/3   (attitude: direct ARW + bias noise picked up via double integration)
+Q[:3,3:] = Q[3:,:3] = -sigma_u²·dt²/2     (cross-covariance, same eta_u, single vs. double integration)
+Q[3:,3:] = sigma_u²·dt                    (bias's own direct random-walk term)
+```
+
+Same structure as the classic position/velocity pair driven by white acceleration
+noise (`Q ∝ [[dt³/3, dt²/2],[dt²/2, dt]]`) — `dtheta` plays "position," `db` plays
+"velocity." Standard discretization for a 2-state (angle, rate-bias) random-walk
+pair: **Crassidis, J.L. & Markley, F.L., *Fundamentals of Spacecraft Attitude
+Determination and Control*, Ch. 7**.
+
+**Monte Carlo NIS consistency check (N=200 trials/test).** Ran the 4 isolated
+magnetometer failure-mode tests (`monte_carlo_nis_consistency.py`, each test's own
+windows: steady-state / quiet-pulse / pre-post) through 200 independent noise-seed
+trials each, pooling per-step NIS within each window and comparing the pooled mean
+against the chi-squared(df=3) 95% confidence bound (expected mean = 3):
+
+| Test | Window | Mean NIS | 95% bound | Result |
+|---|---|---|---|---|
+| Calibration bias | clean, steady | 1.994 | [2.990, 3.010] | INCONSISTENT |
+| Ephemeris/nav error | clean, steady | 1.994 | [2.990, 3.010] | INCONSISTENT |
+| MTB contamination | clean, quiet | 2.002 | [2.993, 3.007] | INCONSISTENT |
+| MTB contamination | clean, pulse | 1.966 | [2.863, 3.140] | INCONSISTENT |
+| TMI disturbance | clean, pre | 2.520 | [2.981, 3.019] | INCONSISTENT |
+| TMI disturbance | clean, post | 1.996 | [2.992, 3.008] | INCONSISTENT |
+
+Every "clean" (correctly-modeled, no injected disturbance) filter comes out ~2.0
+instead of ~3.0, flagged inconsistent across all 4 independent tests and 200 seeds
+each — not sampling luck, a persistent, reproducible gap. Ruled out as a `Q`/`R`
+mismatch with the injected noise: these 4 scripts use the same `sigma_g`/`sigma_mag`
+values for both noise injection and the filter's `Q`/`R`, so that's not it either.
+
+**Root cause: NIS's expected value of 3 (df=3) is the wrong comparison — it should
+be 2.** `H = [v̂×]` has `H v̂ = 0` (the single-vector-sensor rank-2 null space from
+earlier in this project), and the measurement noise model (`n = η×v`) is *always*
+exactly perpendicular to `v̂` too — same null direction. Projecting `S = HPHᵀ+R`
+onto `v̂`: `HPHᵀ` contributes nothing there (`H`'s null space), so `v̂ᵀSv̂ = σ²`, pure
+`R`. The innovation's component along `v̂` is identically zero (not just small) by
+construction of the noise model, so `NIS = νᵀS⁻¹ν` only ever draws on `S⁻¹`'s two
+eigendirections where `H` actually has sensitivity — a genuine 2-term sum, not 3.
+`R`'s isotropic `σ²·I(3)` assigns real assumed variance along `v̂` to keep `S`
+invertible, but no real randomness ever fills that slot: `E[NIS] = 2`, confirmed via
+a worked example (`v̂ = b2`, `H` and `S` go diagonal, middle term `ν2²/σ²` has
+`ν2 ≡ 0` identically for any noise draw). The filter isn't actually underconfident —
+the chi-squared(df=3) bound used in these tests' own comments was the wrong target.
 
 ## Failure Mode Summary
 

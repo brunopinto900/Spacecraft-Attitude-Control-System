@@ -218,3 +218,55 @@ print("\nDiff from clean, steady state: no fix ||diff||=%.4f | NIS-driven R-infl
 print("NIS-driven R-inflation: inflated sigma on %d/%d steady-state steps (mean ratio=%.3f)" %
       (n_inflated, n_steps - steady_idx,
        np.mean(inflation_history[steady_idx:][inflation_history[steady_idx:] > 1.0]) if n_inflated > 0 else 1.0))
+
+
+def run_trial(seed):
+    """One Monte Carlo trial: own rng/filters, same scenario as the module-level run
+    above. Returns steady-state (2nd-half) per-step NIS for the clean and nav-error
+    filters."""
+    q_true = np.array([0.0, 0.0, 0.0, 1.0])
+    q_hat0 = quat_mul(delta_q(err_axis * 10 * DEG), q_true)
+    mekf_clean = MEKF(q_hat0.copy(), sigma0=0.5 * DEG)
+    mekf_naverr = MEKF(q_hat0.copy(), sigma0=0.5 * DEG)
+    rng = np.random.default_rng(seed)
+
+    nis_clean = np.zeros(n_steps + 1)
+    nis_naverr = np.zeros(n_steps + 1)
+
+    for step in range(1, n_steps + 1):
+        t = step * dt
+        q_true = transition(np.zeros(3), dt) @ q_true
+        q_true /= np.linalg.norm(q_true)
+
+        w_gyro = rng.normal(0.0, sigma_g / np.sqrt(dt), 3)
+        mekf_clean.predict(w=w_gyro, dt=dt, sigma_g=sigma_g)
+        mekf_naverr.predict(w=w_gyro, dt=dt, sigma_g=sigma_g)
+
+        i_r, tangent = orbit_geometry(t)
+        r_true = r_LEO * i_r
+        r_est = r_true + ALONG_TRACK_ERROR_KM * tangent
+        v_N_true = field_direction(r_true)
+        v_N_est = field_direction(r_est)
+
+        v_B_true = A_of_q(q_true) @ v_N_true
+        meas_noise = rng.normal(0.0, sigma_mag, 3)
+        v_B_meas = v_B_true + np.cross(meas_noise, v_B_true)
+        v_B_meas /= np.linalg.norm(v_B_meas)
+
+        v_B_pred_clean = A_of_q(mekf_clean.q) @ v_N_true
+        innov_clean = v_B_meas - v_B_pred_clean
+        H_clean = skew(v_B_pred_clean)
+        S_clean = H_clean @ mekf_clean.P @ H_clean.T + sigma_mag**2 * np.eye(3)
+        nis_clean[step] = innov_clean @ np.linalg.inv(S_clean) @ innov_clean
+
+        v_B_pred_naverr = A_of_q(mekf_naverr.q) @ v_N_est
+        innov_naverr = v_B_meas - v_B_pred_naverr
+        H_naverr = skew(v_B_pred_naverr)
+        S_naverr = H_naverr @ mekf_naverr.P @ H_naverr.T + sigma_mag**2 * np.eye(3)
+        nis_naverr[step] = innov_naverr @ np.linalg.inv(S_naverr) @ innov_naverr
+
+        mekf_clean.correct(v_B_meas, v_N_true, sigma_mag)
+        mekf_naverr.correct(v_B_meas, v_N_est, sigma_mag)
+
+    steady_idx = n_steps // 2
+    return {'clean': nis_clean[steady_idx:], 'naverr': nis_naverr[steady_idx:]}

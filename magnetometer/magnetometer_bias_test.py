@@ -221,3 +221,52 @@ print("  Biased: mean=%.3f" % np.mean(nis_biased_history[steady_idx:]))
 
 print("\nInjected misalignment: exact %.3f deg rotation about axis %s" %
       (np.degrees(BIAS_ANGLE), BIAS_AXIS))
+
+
+def run_trial(seed):
+    """One Monte Carlo trial: same scenario/model as the module-level run above, but
+    self-contained (own rng, own filters) so it can be called many times with
+    different seeds. Returns steady-state (2nd-half) per-step NIS for the clean and
+    biased filters."""
+    q_true = np.array([0.0, 0.0, 0.0, 1.0])
+    q_hat0 = quat_mul(delta_q(err_axis * 10 * DEG), q_true)
+    mekf_clean = MEKF(q_hat0.copy(), sigma0=0.5 * DEG)
+    mekf_biased = MEKF(q_hat0.copy(), sigma0=0.5 * DEG)
+    rng = np.random.default_rng(seed)
+
+    nis_clean = np.zeros(n_steps + 1)
+    nis_biased = np.zeros(n_steps + 1)
+
+    for step in range(1, n_steps + 1):
+        t = step * dt
+        q_true = transition(np.zeros(3), dt) @ q_true
+        q_true /= np.linalg.norm(q_true)
+
+        w_gyro = rng.normal(0.0, sigma_g / np.sqrt(dt), 3)
+        mekf_clean.predict(w=w_gyro, dt=dt, sigma_g=sigma_g)
+        mekf_biased.predict(w=w_gyro, dt=dt, sigma_g=sigma_g)
+
+        v_N = field_direction(t)
+        v_B_true = A_of_q(q_true) @ v_N
+        meas_noise = rng.normal(0.0, sigma_mag, 3)
+        v_B_clean = v_B_true + np.cross(meas_noise, v_B_true)
+        v_B_clean /= np.linalg.norm(v_B_clean)
+        v_B_biased = R_bias @ v_B_clean
+
+        v_B_pred_clean = A_of_q(mekf_clean.q) @ v_N
+        innov_clean = v_B_clean - v_B_pred_clean
+        H_clean = skew(v_B_pred_clean)
+        S_clean = H_clean @ mekf_clean.P @ H_clean.T + sigma_mag**2 * np.eye(3)
+        nis_clean[step] = innov_clean @ np.linalg.inv(S_clean) @ innov_clean
+
+        v_B_pred_biased = A_of_q(mekf_biased.q) @ v_N
+        innov_biased = v_B_biased - v_B_pred_biased
+        H_biased = skew(v_B_pred_biased)
+        S_biased = H_biased @ mekf_biased.P @ H_biased.T + sigma_mag**2 * np.eye(3)
+        nis_biased[step] = innov_biased @ np.linalg.inv(S_biased) @ innov_biased
+
+        mekf_clean.correct(v_B_clean, v_N, sigma_mag)
+        mekf_biased.correct(v_B_biased, v_N, sigma_mag)
+
+    steady_idx = n_steps // 2
+    return {'clean': nis_clean[steady_idx:], 'biased': nis_biased[steady_idx:]}

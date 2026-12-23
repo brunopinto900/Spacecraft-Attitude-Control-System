@@ -448,3 +448,72 @@ print("Filter innovation (b2 component), post-switch, rho(lag=1..5 steps, i.e. 5
 print("(compare to the isolated source's rho(lag=5s)=-0.82 -- if this is near 0, the filter's own")
 print(" correction loop is laundering the correlation out of the innovation; if it's still strongly")
 print(" negative, the correlation survives all the way into the real residual, uncorrected.)")
+
+
+def run_trial(seed):
+    """One Monte Carlo trial: own rng/filters, clean + tmi (no FDC) only. Returns
+    pre-switch and post-switch-settled per-step NIS for both filters."""
+    q_true = np.array([0.0, 0.0, 0.0, 1.0])
+    q_hat0 = quat_mul(delta_q(err_axis * 10 * DEG), q_true)
+    mekf_clean = MEKF(q_hat0.copy(), sigma0=0.5 * DEG)
+    mekf_tmi = MEKF(q_hat0.copy(), sigma0=0.5 * DEG)
+    rng = np.random.default_rng(seed)
+
+    t_hist = np.zeros(n_steps + 1)
+    nis_clean = np.zeros(n_steps + 1)
+    nis_tmi = np.zeros(n_steps + 1)
+
+    for step in range(1, n_steps + 1):
+        t = step * dt
+        t_hist[step] = t
+        in_nadir_mode = t >= NADIR_MODE_START
+
+        if in_nadir_mode:
+            q_true = dcm_to_quat(nadir_pointing_dcm(t))
+            w_true = theta_dot * np.array([0.0, 0.0, -1.0])
+        else:
+            q_true = transition(np.zeros(3), dt) @ q_true
+            q_true /= np.linalg.norm(q_true)
+            w_true = np.zeros(3)
+
+        w_gyro = w_true + rng.normal(0.0, sigma_g / np.sqrt(dt), 3)
+        mekf_clean.predict(w=w_gyro, dt=dt, sigma_g=sigma_g)
+        mekf_tmi.predict(w=w_gyro, dt=dt, sigma_g=sigma_g)
+
+        B_N = field_vector(t)
+        v_N = B_N / np.linalg.norm(B_N)
+        B_true_body = A_of_q(q_true) @ B_N
+        B_contam = B_true_body + tmi_disturbance(t, DELTA_B, active=in_nadir_mode)
+        v_B_true_dir = B_true_body / np.linalg.norm(B_true_body)
+        v_B_contam_dir = B_contam / np.linalg.norm(B_contam)
+
+        noise = rng.normal(0.0, sigma_mag, 3)
+        v_B_clean = v_B_true_dir + np.cross(noise, v_B_true_dir)
+        v_B_clean /= np.linalg.norm(v_B_clean)
+        v_B_tmi = v_B_contam_dir + np.cross(noise, v_B_contam_dir)
+        v_B_tmi /= np.linalg.norm(v_B_tmi)
+
+        v_B_pred_clean = A_of_q(mekf_clean.q) @ v_N
+        innov_clean = v_B_clean - v_B_pred_clean
+        H_clean = skew(v_B_pred_clean)
+        S_clean = H_clean @ mekf_clean.P @ H_clean.T + sigma_mag**2 * np.eye(3)
+        nis_clean[step] = innov_clean @ np.linalg.inv(S_clean) @ innov_clean
+
+        v_B_pred_tmi = A_of_q(mekf_tmi.q) @ v_N
+        innov_tmi = v_B_tmi - v_B_pred_tmi
+        H_tmi = skew(v_B_pred_tmi)
+        S_tmi = H_tmi @ mekf_tmi.P @ H_tmi.T + sigma_mag**2 * np.eye(3)
+        nis_tmi[step] = innov_tmi @ np.linalg.inv(S_tmi) @ innov_tmi
+
+        mekf_clean.correct(v_B_clean, v_N, sigma_mag)
+        mekf_tmi.correct(v_B_tmi, v_N, sigma_mag)
+
+    nadir_mode_hist = t_hist >= NADIR_MODE_START
+    pre_idx = ~nadir_mode_hist
+    pre_idx[0] = False
+    settle_idx = t_hist >= (NADIR_MODE_START + 0.3 * (period - NADIR_MODE_START))
+
+    return {
+        'clean': {'pre': nis_clean[pre_idx], 'post': nis_clean[settle_idx]},
+        'tmi': {'pre': nis_tmi[pre_idx], 'post': nis_tmi[settle_idx]},
+    }
