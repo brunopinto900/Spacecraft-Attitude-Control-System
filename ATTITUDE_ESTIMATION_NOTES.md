@@ -466,6 +466,17 @@ transitions — consistent with `predict()`'s constant-angular-velocity-over-`dt
 lagging behind the actual control-induced angular acceleration until the next gyro sample
 catches up.
 
+Known limitation: `u = -K*attitudeError - ...` reacts directly to the noisy estimate every
+control cycle, so some torque chatter is just the controller "correcting" sensor noise, not
+real attitude error — a dead-zone or lower-bandwidth gain would reduce actuator wear for no
+pointing-accuracy cost. Not fixed here.
+
+`DISTURBANCES_ENABLED` was left off here deliberately: the isolated sensor failure-mode scripts
+(magnetometer, sun sensor, earth sensor) already cover bias/disturbance behavior in more
+controlled detail, and estimation and control are designed/tested independently by intent —
+wiring a disturbance into the full closed-loop sim would mostly re-demonstrate the same
+mechanism with more moving parts, not add new information.
+
 ## Failure Mode Summary
 
 All documented/modeled failure modes in one table. "Classification" is bias/variance/both per the windowed mean/std diagnostic above; "N/A" marks system-level or `R`-mismatch cases that aren't a disturbance on `v_N`/`v_B` at all, so the classification doesn't apply.
