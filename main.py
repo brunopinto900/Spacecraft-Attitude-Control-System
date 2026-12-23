@@ -5,7 +5,7 @@ from matplotlib.animation import FuncAnimation
 import matplotlib.animation as animation
 from animate3D import animate
 from config import * # Import the constants from config.py
-from mekf_vs_ekf import MEKFBias, A_of_q, quat_inv, angle_between_deg
+from mekf_vs_ekf import MEKFBias, A_of_q, quat_inv, quat_mul, angle_between_deg
 
 
 
@@ -1058,31 +1058,69 @@ def run_simulation(use_estimate_for_control=True, seed=0):
         'attitudeError': np.array(attitudeError_history),
         'angularVelError': np.array(angularVelError_history),
         'control': np.array(control_history),
+        'reference_DCM': np.array(reference_attitude_DCM_history),
     }
+
+
+def dcm_angle_deg(C1, C2):
+    """Rotation angle (deg) between two DCMs via trace(C1 @ C2.T) = 1 + 2*cos(theta).
+    Built from DCMs directly -- no quaternion sign ambiguity, no MRP shadow-set
+    singularity -- so this is a second, independent coordinate-free check against
+    angle_between_deg()."""
+    C_rel = C1 @ C2.T
+    cos_theta = np.clip((np.trace(C_rel) - 1.0) / 2.0, -1.0, 1.0)
+    return np.degrees(np.arccos(cos_theta))
+
+
+def quat_identity_error_deg(q_est, q_true):
+    """Error quaternion de = q_est (x) q_true^-1. If q_est == q_true (up to the
+    double-cover sign), de's vector part is ~0 and |de_w| ~1 -- i.e. de is the
+    identity (0,0,0,+-1), scalar-last. Returns (angle_deg, vector_part_norm)."""
+    de = quat_mul(q_est, quat_inv(q_true))
+    angle_deg = np.degrees(2.0 * np.arccos(np.clip(np.abs(de[3]), 0.0, 1.0)))
+    return angle_deg, np.linalg.norm(de[:3])
 
 
 def main():
     hist_est = run_simulation(use_estimate_for_control=True)
     hist_true = run_simulation(use_estimate_for_control=False)
 
-    # Validation: with NOISE_ENABLED=DISTURBANCES_ENABLED=False, true and estimated
-    # attitude should match up to numerical precision (limited by the predict() step's
-    # constant-w-over-dt approximation vs. the true RK4-integrated dynamics, continuously
-    # corrected back by the zero-noise vector measurement every step -- NOT literal
-    # float64 epsilon, but should be extremely tight; report what's actually achieved.
+    # Validation: with NOISE_ENABLED=True, DISTURBANCES_ENABLED=False, true and
+    # estimated attitude should track each other to within the MEKF's expected
+    # steady-state estimation error (sensor/gyro noise driven), not float precision.
     max_sigma_diff = np.max(np.abs(hist_est['true_sigma'] - hist_est['est_sigma']))
-    # Raw MRP-component diff is coordinate-singular at |sigma|=1 (180deg relative
-    # rotation, principal/shadow-set boundary) -- a quaternion angle comparison is
-    # immune to that sign ambiguity (angle_between_deg uses abs(q1.q2)).
-    angle_err_deg = np.array([
-        angle_between_deg(mrp_to_quat_scalarLast(t), mrp_to_quat_scalarLast(e))
-        for t, e in zip(hist_est['true_sigma'], hist_est['est_sigma'])
+
+    q_true_hist = [mrp_to_quat_scalarLast(s) for s in hist_est['true_sigma']]
+    q_est_hist = [mrp_to_quat_scalarLast(s) for s in hist_est['est_sigma']]
+
+    # Three independent coordinate-free comparisons of the same true-vs-estimated
+    # attitude -- MRP component diff is coordinate-singular at |sigma|=1 (180deg
+    # relative rotation), so none of these three should be, and they should agree:
+    angle_err_deg = np.array([angle_between_deg(t, e) for t, e in zip(q_true_hist, q_est_hist)])
+    dcm_angle_err_deg = np.array([
+        dcm_angle_deg(MRP2DCM(s_t), MRP2DCM(s_e))
+        for s_t, s_e in zip(hist_est['true_sigma'], hist_est['est_sigma'])
     ])
+    quat_err = [quat_identity_error_deg(e, t) for e, t in zip(q_est_hist, q_true_hist)]
+    quat_err_angle_deg = np.array([a for a, _ in quat_err])
+    quat_err_vecnorm = np.array([v for _, v in quat_err])
+
     print("\n--- MEKF integration validation (NOISE_ENABLED=%s, DISTURBANCES_ENABLED=%s) ---" %
           (NOISE_ENABLED, DISTURBANCES_ENABLED))
     print("max |true_sigma - est_sigma| (raw MRP components): %.3e" % max_sigma_diff)
-    print("max quaternion angle error (coordinate-independent): %.3e deg" % np.max(angle_err_deg))
-    print("mean quaternion angle error: %.3e deg" % np.mean(angle_err_deg))
+    print("quaternion dot-product angle error:   max %.3e deg | mean %.3e deg" %
+          (np.max(angle_err_deg), np.mean(angle_err_deg)))
+    print("DCM trace angle error:                max %.3e deg | mean %.3e deg" %
+          (np.max(dcm_angle_err_deg), np.mean(dcm_angle_err_deg)))
+    print("quat_mul(est, inv(true)) angle error: max %.3e deg | mean %.3e deg" %
+          (np.max(quat_err_angle_deg), np.mean(quat_err_angle_deg)))
+    print("quat_mul(est, inv(true)) vector-part norm (0 if identical attitude): max %.3e | mean %.3e" %
+          (np.max(quat_err_vecnorm), np.mean(quat_err_vecnorm)))
+
+    for label, hist in [('control on TRUTH', hist_true), ('control on ESTIMATE', hist_est)]:
+        u_norm = np.linalg.norm(hist['control'], axis=1)
+        print("control effort ||u|| [%s]: max %.3e | min %.3e | mean %.3e" %
+              (label, np.max(u_norm), np.min(u_norm), np.mean(u_norm)))
 
     if PLOT_OFFLINE:
         plt.figure(figsize=(10, 6))
@@ -1100,6 +1138,29 @@ def main():
         plt.title("Control torque norm -- control on true vs. estimated state")
         plt.xlabel("Time (s)")
         plt.ylabel("||u|| (N.m)")
+        plt.legend()
+        plt.grid(True)
+        plt.tight_layout()
+
+        # Physical pointing performance: trace(C_BR) using the TRUE attitude against
+        # the reference, regardless of what the controller used internally -- this is
+        # what actually matters (the true physical body-to-reference alignment), not
+        # the controller's belief about it.
+        trace_BR_true = np.array([
+            np.trace(MRP2DCM(s) @ C_ref.T)
+            for s, C_ref in zip(hist_true['true_sigma'], hist_true['reference_DCM'])
+        ])
+        trace_BR_est = np.array([
+            np.trace(MRP2DCM(s) @ C_ref.T)
+            for s, C_ref in zip(hist_est['true_sigma'], hist_est['reference_DCM'])
+        ])
+        plt.figure(figsize=(10, 4))
+        plt.plot(hist_true['time'], trace_BR_true, label='control on TRUTH')
+        plt.plot(hist_est['time'], trace_BR_est, '--', label='control on ESTIMATE')
+        plt.axhline(3.0, color='k', linewidth=0.8, linestyle=':', label='trace=3 (perfect alignment)')
+        plt.title("trace(C_body @ C_ref^T) -- TRUE physical body-to-reference alignment")
+        plt.xlabel("Time (s)")
+        plt.ylabel("trace(C_BR)")
         plt.legend()
         plt.grid(True)
         plt.tight_layout()

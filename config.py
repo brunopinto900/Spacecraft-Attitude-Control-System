@@ -46,12 +46,20 @@ I_b = np.diag([10.0, 5.0, 7.5])  # Inertia matrix in kg*m^3 (diagonal form, for 
 # ------------------------------
 # Master switches -- with both False, the true and estimated attitude should match up
 # to numerical precision (no noise sampled, no bias/misalignment injected).
-NOISE_ENABLED = False
+NOISE_ENABLED = True
 DISTURBANCES_ENABLED = False
 
-SIGMA_GYRO = 1e-3              # gyro angle random walk [rad/sqrt(s)], used for noise AND the filter's Q
-SIGMA_SENSOR = 0.5 * np.pi / 180.0  # vector sensor accuracy [rad], used for noise AND the filter's R
-SIGMA_BIAS_RW = 1e-6           # gyro bias rate random walk [rad/s/sqrt(s)], filter's Q (bias block)
+# Gyro: Sensonor STIM300 datasheet. ARW = 0.15 deg/sqrt(hr) -> SIGMA_GYRO [rad/sqrt(s)]
+# = ARW * (pi/180) / 60. Bias instability (0.3 deg/hr) is a different noise type
+# (flicker, not pure random walk) -- used here as a practical stand-in for the
+# un-published true rate-random-walk coefficient; see ATTITUDE_ESTIMATION_NOTES.md.
+SIGMA_GYRO = 4.36e-5            # gyro angle random walk [rad/sqrt(s)], used for noise AND the filter's Q
+SIGMA_BIAS_RW = 1.45e-6         # gyro bias rate random walk [rad/s/sqrt(s)], filter's Q (bias block)
+
+# Vector sensor: main.py's single-vector measurement is the nadir direction, i.e. an
+# Earth/horizon sensor. CubeSpace Earth Horizon Sensor accuracy spec is 1 deg at 3-sigma
+# -> 1-sigma = 1/3 deg. See ATTITUDE_ESTIMATION_NOTES.md for the datasheet-reading notes.
+SIGMA_SENSOR = (1.0 / 3.0) * np.pi / 180.0  # vector sensor accuracy [rad], used for noise AND the filter's R
 
 SIGMA_ATT0 = 0.1 * np.pi / 180.0  # filter's initial attitude uncertainty [rad]
 SIGMA_BIAS0 = 1e-3             # filter's initial bias uncertainty [rad/s]

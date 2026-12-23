@@ -369,6 +369,74 @@ Two things this adds beyond the innovation-norm result above. First, even the cl
 - **Implemented and tested (`mekf_mtb_fdc_maha` in `magnetometer_mtb_contamination_test.py`) — and it came out WORSE, not better.** Both gates reject all 6/6 pulse steps, but the Mahalanobis gate has a *higher* false-rejection rate outside the pulse (272/2081, ~13%, vs. 175/2081, ~8% for the Euclidean gate) and a *larger* residual error on b3 during the pulse (`-1.30°` vs. `-0.24°`). The theoretically "correct" statistic underperformed the simpler one, empirically — exactly the kind of result this project's methodology is built to catch rather than assume away. Likely cause: `S⁻¹` weights each direction by its *inverse* variance, so the direction where `S` is smallest (along `v_hat` itself, where `H`'s null space removes the `P` contribution and only `R` remains) gets amplified the most in `d²` — ordinary sensor noise in that otherwise-irrelevant direction now counts disproportionately, on top of the same feedback loop both gates share (a false rejection skips `correct()`, so `P` stays inflated, growing the next residual/threshold together). The Mahalanobis guarantee (`d²` exactly chi-squared) only holds if `S` truly matches the residual's actual covariance at every step — an assumption this feedback loop quietly breaks. Not a reason to prefer the simpler Euclidean gate in general, but a concrete demonstration that the "statistically correct" generalization isn't automatically the better one in a closed-loop system — worth validating empirically rather than assuming from the math alone.
 - **Soft gate — inflate `R` instead of skipping `correct()` (`mekf_mtb_fdc_inflate`).** A standard alternative to hard rejection in adaptive/robust Kalman filtering: rather than discarding the measurement outright when it fails the gate, keep correcting every step but inflate `sigma` by `max(1, resid/threshold)` — so `P` never stalls the way it does under hard rejection (avoiding that specific feedback loop), at the cost of letting some of a genuinely bad measurement leak through at reduced weight instead of zero weight. First version triggered at the same 3σ bound as the hard gates and came out weakest of all three: `diff=(-1.33°, 0.87°, 1.87°)`, barely better than no FDC (`-1.81°, 1.15°, 2.68°`) — the inflation ratio only averaged ~1.27× during the pulse (so `R` grew ~1.6×), too mild to matter, because 3σ is a high bar for a *soft* response to even trigger at. Lowered the trigger to **2σ** (a gentler response can afford to fire earlier than a hard gate, without paying the same false-rejection cost): now triggers on all 6/6 pulse steps (mean ratio 2.17×, `R` up ~4.7×) and improves to `diff=(-0.72°, 0.37°, 0.92°)` — a real improvement over the 3σ-trigger version and over no-FDC, but still behind both hard gates (`-0.07°`/`-0.13°` on b1). The lesson holds either way: a linear-in-ratio inflation law, even triggered earlier, doesn't fully neutralize a disturbance this size the way hard rejection does — some leakage is inherent to "discount, don't discard."
 
+## Sensor Measurement Noise — Grounding Q/R in Real Datasheets
+
+`SIGMA_GYRO`, `SIGMA_BIAS_RW`, and `SIGMA_SENSOR` in `config.py` were originally hand-picked
+orders of magnitude. This subsection grounds them in real hardware specs instead, and
+records exactly what to read off a datasheet for each sensor type so the method, not just
+the resulting number, is reproducible.
+
+**Provenance.** The specific part numbers and spec values below were pulled from public
+datasheets/manufacturer pages using an AI web search (Claude), not read and interpreted
+by hand. The right way to get these numbers on a real program isn't reading only a datasheet
+, it's measuring the specific unit (Allan variance run, magnetometer calibration
+against a known field) and computing the noise statistics from that data directly;
+datasheet values are nominal/typical and can differ from the as-built unit.
+
+**Gyro — read the Allan variance plot, not a single spec line.**
+A gyro datasheet's Allan deviation plot (or the two summary numbers most datasheets pull
+from it) gives two different noise mechanisms, and only one of them is `SIGMA_GYRO`:
+
+- *Angle Random Walk (ARW)*, units °/√h — the flat `τ^-1/2` region at short averaging
+  time. This is the gyro's white-noise angle-error growth rate and maps directly to the
+  filter's gyro measurement noise:
+  `SIGMA_GYRO [rad/√s] = ARW [°/√h] × (π/180) / 60`.
+- *Bias instability*, units °/h — the flat minimum (the "knee") of the Allan deviation
+  curve. This is **not** the same noise type as rate random walk — it's flicker/pink
+  noise, best modeled with a first-order Gauss-Markov process, not a pure random walk.
+  Using it directly as `SIGMA_BIAS_RW` (which wants a `τ^+1/2`-region random-walk
+  coefficient, units °/h/√h) is a unit/physics mismatch; most datasheets don't publish
+  the true RRW number at all, so bias instability is often used as a practical
+  stand-in anyway — worth flagging as an approximation, not a derivation, if used that way.
+
+  Example: Sensonor STIM300 (tactical-grade MEMS IMU) — ARW = 0.15°/√h, bias
+  instability = 0.3°/h.
+  → `SIGMA_GYRO` = 4.36e-5 rad/√s (vs. the hand-picked 1e-3 — off by ~23x)
+  → bias instability = 1.45e-6 rad/s (flagged above, not a direct `SIGMA_BIAS_RW` substitute)
+
+**Vector sensor (magnetometer) — noise floor is usually NOT the dominant term.**
+Two numbers matter, and the smaller one is often irrelevant:
+- Sensor noise density, units nT/√Hz (or an RMS-noise-at-a-given-sample-rate table) —
+  converts to an equivalent angle via `sigma_angle = sigma_B / |B_local|`, using the
+  local geomagnetic field magnitude (~25,000-45,000 nT in LEO).
+- Earth field *model* uncertainty (IGRF) — typically ~1% of field magnitude at LEO,
+  i.e. a few hundred nT. This is usually larger than the sensor noise floor and is the
+  real accuracy bottleneck for magnetometer-based attitude determination.
+
+  Example: PNI RM3100 (20 nT RMS noise @ 100 cycle-count) vs. IGRF at ~30,000 nT field:
+  → sensor-noise-only angle = 0.038°
+  → IGRF model-uncertainty angle = 0.573° ← this is the one that should set `R`
+  → (the hand-picked `SIGMA_SENSOR` = 0.5° turns out to already be close to this)
+
+**Sun sensor / Earth (horizon) sensor — read the accuracy spec directly, 1σ vs. 3σ matters.**
+These are usually given as a single "accuracy" number in degrees, but check whether it's
+1σ or 3σ (EOL specs are often 3σ) before using it as `R`'s standard deviation — dividing
+a 3σ spec by 3 is the difference between a well- and badly-calibrated filter.
+- Sun sensors range widely by design (coarse analog vs. fine digital): Sinclair SS-411
+  <1.5°, Sinclair SS441 (digital, ±70° FOV) 0.1°, Bradford Space Fine Sun Sensor 0.03°.
+- Earth/horizon sensors (IR thermopile-based) cluster tighter: CubeSpace Earth Horizon
+  Sensor 1° (3σ), CubeIR <1.5°, Solar MEMS HSNS <1° (3σ, EOL), research 9-sensor IR
+  module 0.5° (two-axis).
+
+**Sources:** [STIM300 datasheet](https://www.safran-group.com/sites/default/files/2022-05/safran-sensing-technologies-ts1524r26-stim300-datasheet.pdf) ·
+[RM3100 user manual](https://www.pnicorp.com/wp-content/uploads/RM3100-RM2100-Sensor-Suite-User-Manual-V11.0.pdf) ·
+[Geomagnetic field models for ADCS](https://arxiv.org/pdf/2506.19588) ·
+[Sun sensors market overview](https://blog.satsearch.co/2020-02-12-sun-sensors-an-overview-of-systems-available-on-the-global-marketplace-for-space) ·
+[NSS CubeSat Sun Sensor datasheet](https://www.cubesatshop.com/wp-content/uploads/2016/06/NSS_Cubesat_Sun_Sensor_2a-.pdf) ·
+[CubeSpace Earth Horizon Sensor](https://satsearch.co/products/cubespace-gen2-cubesense-earth) ·
+[CubeIR](https://www.cubespace.co.za/products/adcs-components/cube-ir/) ·
+[Solar MEMS HSNS](https://satsearch.co/products/solarmems-hsns-horizon-sensor-for-nanosatellites)
+
 ## Failure Mode Summary
 
 All documented/modeled failure modes in one table. "Classification" is bias/variance/both per the windowed mean/std diagnostic above; "N/A" marks system-level or `R`-mismatch cases that aren't a disturbance on `v_N`/`v_B` at all, so the classification doesn't apply.
