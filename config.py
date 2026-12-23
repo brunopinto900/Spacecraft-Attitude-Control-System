@@ -40,3 +40,20 @@ ANG_DIFF_FOR_COMMUNICATIONS = 35  # Maximum allowable angular difference for sat
 # The values are given in units of kg*m^3.
 # Here we assume a simple diagonal inertia matrix, representing the principal moments of inertia about each axis.
 I_b = np.diag([10.0, 5.0, 7.5])  # Inertia matrix in kg*m^3 (diagonal form, for simplicity)
+
+# ------------------------------
+# Estimation (MEKF) Configuration
+# ------------------------------
+# Master switches -- with both False, the true and estimated attitude should match up
+# to numerical precision (no noise sampled, no bias/misalignment injected).
+NOISE_ENABLED = False
+DISTURBANCES_ENABLED = False
+
+SIGMA_GYRO = 1e-3              # gyro angle random walk [rad/sqrt(s)], used for noise AND the filter's Q
+SIGMA_SENSOR = 0.5 * np.pi / 180.0  # vector sensor accuracy [rad], used for noise AND the filter's R
+SIGMA_BIAS_RW = 1e-6           # gyro bias rate random walk [rad/s/sqrt(s)], filter's Q (bias block)
+
+SIGMA_ATT0 = 0.1 * np.pi / 180.0  # filter's initial attitude uncertainty [rad]
+SIGMA_BIAS0 = 1e-3             # filter's initial bias uncertainty [rad/s]
+
+TRUE_GYRO_BIAS = np.array([0.0, 0.0, 0.0])  # true constant gyro bias [rad/s] -- nonzero only if DISTURBANCES_ENABLED

@@ -5,6 +5,7 @@ from matplotlib.animation import FuncAnimation
 import matplotlib.animation as animation
 from animate3D import animate
 from config import * # Import the constants from config.py
+from mekf_vs_ekf import MEKFBias, A_of_q, quat_inv, angle_between_deg
 
 
 
@@ -90,25 +91,25 @@ def dcm2quat(C):
     if tr > 0:
         S = np.sqrt(tr + 1.0) * 2
         q0 = 0.25 * S
-        q1 = (C[2,1] - C[1,2]) / S
-        q2 = (C[0,2] - C[2,0]) / S
-        q3 = (C[1,0] - C[0,1]) / S
+        q1 = (C[1,2] - C[2,1]) / S
+        q2 = (C[2,0] - C[0,2]) / S
+        q3 = (C[0,1] - C[1,0]) / S
     else:
         if (C[0,0] > C[1,1]) and (C[0,0] > C[2,2]):
             S = np.sqrt(1 + C[0,0] - C[1,1] - C[2,2]) * 2
-            q0 = (C[2,1] - C[1,2]) / S
+            q0 = (C[1,2] - C[2,1]) / S
             q1 = 0.25 * S
             q2 = (C[0,1] + C[1,0]) / S
             q3 = (C[0,2] + C[2,0]) / S
         elif C[1,1] > C[2,2]:
             S = np.sqrt(1 + C[1,1] - C[0,0] - C[2,2]) * 2
-            q0 = (C[0,2] - C[2,0]) / S
+            q0 = (C[2,0] - C[0,2]) / S
             q1 = (C[0,1] + C[1,0]) / S
             q2 = 0.25 * S
             q3 = (C[1,2] + C[2,1]) / S
         else:
             S = np.sqrt(1 + C[2,2] - C[0,0] - C[1,1]) * 2
-            q0 = (C[1,0] - C[0,1]) / S
+            q0 = (C[0,1] - C[1,0]) / S
             q1 = (C[0,2] + C[2,0]) / S
             q2 = (C[1,2] + C[2,1]) / S
             q3 = 0.25 * S
@@ -152,21 +153,68 @@ def DCM2MRP_(C):
     return normalize_mrp(q)
 
 
-def mekf(sigma_BN_true, w_BN_B_true):
-    """
-    Placeholder MEKF: for now just passes the ground-truth attitude and
-    body rates through as the estimated state (no noise, no filtering).
+# -------------------------
+# MRP <-> quaternion (scalar-last, mekf_vs_ekf.py convention) bridge
+# -------------------------
+# Root cause of an earlier divergent integration attempt, found with
+# test_quat_convention.py: this file's dcm2quat() had the off-diagonal subtraction
+# order swapped, making it return the quaternion of C.T instead of C. Fixed at the
+# source (dcm2quat itself) -- once that's correct, this bridge is a plain component
+# reorder, no inversion patch needed anywhere.
+def mrp_to_quat_scalarLast(sigma):
+    """MRP (this file's BN convention) -> quaternion [qx,qy,qz,qw] (mekf_vs_ekf's BN convention)."""
+    C = MRP2DCM(sigma)
+    q_sf = dcm2quat(C)  # scalar-first [q0,q1,q2,q3]
+    return np.array([q_sf[1], q_sf[2], q_sf[3], q_sf[0]])
+
+def quat_scalarLast_to_mrp(q_sl):
+    """Inverse of mrp_to_quat_scalarLast -- quaternion (mekf_vs_ekf convention) -> MRP (this file's convention)."""
+    C = A_of_q(q_sl)
+    return DCM2MRP(C)
+
+
+def make_mekf(sigma_BN0):
+    """Instantiate the 6-state (dtheta, gyro-bias) MEKF, initialized at the true attitude
+    (no initial-condition error injected -- this integration's job is wiring, not testing
+    convergence from a bad initial guess, which the standalone sensor tests already cover)."""
+    q0 = mrp_to_quat_scalarLast(sigma_BN0)
+    return MEKFBias(q0, sigma0=SIGMA_ATT0, sigma_b0=SIGMA_BIAS0)
+
+
+def mekf_step(filt, w_BN_B_true, v_N_inertial, sigma_BN_true, dt, rng):
+    """Advance the MEKF one predict+correct cycle and return the estimated MRP attitude
+    and angular rate. Gyro measurement and the single vector measurement (nadir direction,
+    always available from orbit position) are built here; with NOISE_ENABLED=DISTURBANCES_ENABLED=False
+    both are IDENTICAL to what the filter's own model predicts, so correct() always sees a
+    zero (or near-zero, propagation-model-limited) innovation.
 
     Arguments:
-        sigma_BN_true : (3,) array -- true MRP attitude
-        w_BN_B_true   : (3,) array -- true angular velocity, body frame
+        filt          : MEKFBias instance (persists across calls)
+        w_BN_B_true   : (3,) true angular velocity, body frame -- gyro measures this (+ bias/noise if enabled)
+        v_N_inertial  : (3,) unit vector, reference direction in inertial frame (nadir)
+        sigma_BN_true : (3,) true MRP attitude, used to synthesize the (clean, unless
+                        disturbed) vector measurement -- NOT fed to the filter directly
+        dt, rng       : timestep, numpy Generator for noise draws
 
     Returns:
-        sigma_BN_est : (3,) array -- estimated MRP attitude
-        w_BN_B_est   : (3,) array -- estimated angular velocity, body frame
+        sigma_BN_est, w_BN_B_est
     """
-    sigma_BN_est = sigma_BN_true
-    w_BN_B_est = w_BN_B_true
+    gyro_noise = rng.normal(0.0, SIGMA_GYRO / np.sqrt(dt), 3) if NOISE_ENABLED else np.zeros(3)
+    gyro_bias_true = TRUE_GYRO_BIAS if DISTURBANCES_ENABLED else np.zeros(3)
+    w_meas = w_BN_B_true + gyro_bias_true + gyro_noise
+
+    filt.predict(w_meas, dt, sigma_v=SIGMA_GYRO, sigma_u=SIGMA_BIAS_RW)
+
+    q_true_sl = mrp_to_quat_scalarLast(sigma_BN_true)
+    v_B_true = A_of_q(q_true_sl) @ v_N_inertial
+    meas_noise = rng.normal(0.0, SIGMA_SENSOR, 3) if NOISE_ENABLED else np.zeros(3)
+    v_B_meas = v_B_true + np.cross(meas_noise, v_B_true)
+    v_B_meas /= np.linalg.norm(v_B_meas)
+
+    filt.correct(v_B_meas, v_N_inertial, sigma=SIGMA_SENSOR)
+
+    sigma_BN_est = quat_scalarLast_to_mrp(filt.q)
+    w_BN_B_est = w_meas - filt.b  # bias-corrected rate estimate
     return sigma_BN_est, w_BN_B_est
 
 def calculateError(measured_body_attitude_mrp,
@@ -723,8 +771,16 @@ def animate_attitude(ref_attitudes, meas_attitudes, mode_history, time_history, 
     plt.show()
     return ani
 
-def main():
-    print("SIMULATING")
+def run_simulation(use_estimate_for_control=True, seed=0):
+    """Run one full simulation. Returns a dict of time histories.
+
+    use_estimate_for_control : if True, the control law closes the loop on the MEKF's
+        estimated attitude/rate (realistic); if False, on the true attitude/rate
+        (idealized, perfect-knowledge controller) -- both always run the MEKF in
+        parallel so the two cases are directly comparable.
+    """
+    print("SIMULATING (control on %s)" % ("ESTIMATE" if use_estimate_for_control else "TRUTH"))
+    rng = np.random.default_rng(seed)
     # time parameters
     time = 0
 
@@ -742,6 +798,10 @@ def main():
     #Spacecraft
     sigma_BN = np.array([0.3, -0.4, 0.5])
     w_BN_B = np.array([1.0, 1.75, -2.2])*np.pi/180 # radians/s
+
+    # MEKF, initialized at the true initial attitude -- always run, in parallel with
+    # whichever state the control law actually uses (see use_estimate_for_control above).
+    filt = make_mekf(sigma_BN)
 
     # arrays to store data for visualization and debugging purposes
     mode = INIT
@@ -769,10 +829,22 @@ def main():
 
         #if(time % 100 == 0):
          #  print("TIME = "+ str(time) )
-        
-        # Get estimated state from the MEKF (currently a pass-through of the truth)
-        measured_body_attitude_mrp, measured_angular_velocity = mekf(sigma_BN, w_BN_B)
 
+        # Nadir direction (inertial frame) -- always available from orbit position,
+        # used as the MEKF's single vector measurement (no sensor-specific model needed
+        # for this wiring exercise; NOISE_ENABLED/DISTURBANCES_ENABLED gate everything else).
+        v_N_inertial = -inertialPosLEO / np.linalg.norm(inertialPosLEO)
+        estimated_body_attitude_mrp, estimated_angular_velocity = mekf_step(
+            filt, w_BN_B, v_N_inertial, sigma_BN, dt, rng)
+
+        # Control law closes the loop on either the MEKF estimate or the true state,
+        # depending on use_estimate_for_control -- the MEKF itself always runs either way.
+        if use_estimate_for_control:
+            measured_body_attitude_mrp = estimated_body_attitude_mrp
+            measured_angular_velocity = estimated_angular_velocity
+        else:
+            measured_body_attitude_mrp = sigma_BN
+            measured_angular_velocity = w_BN_B
 
         # Determine the mission mode
         mode = getMissionMode(inertialPosLEO, inertialPosGEO, time)
@@ -833,8 +905,8 @@ def main():
         measured_sigma_history.append(sigma_BN)
         measured_DCM_history.append(MRP2DCM(sigma_BN))
         measured_angularVel_history.append(w_BN_B)
-        estimated_sigma_history.append(measured_body_attitude_mrp)
-        estimated_angularVel_history.append(measured_angular_velocity)
+        estimated_sigma_history.append(estimated_body_attitude_mrp)
+        estimated_angularVel_history.append(estimated_angular_velocity)
 
         # Propagate time
         time = time + dt
@@ -969,8 +1041,6 @@ def main():
         plt.legend()
         plt.tight_layout()
 
-        plt.show()
-
     print("SIMULATION ENDED")
     if(ANIM_3D):
         print("ANIMATING")
@@ -978,7 +1048,65 @@ def main():
         print("ANIMATION ENDED")
         print("END")
 
-    # print("END")
+    return {
+        'time': np.array(time_history),
+        'mode': np.array(mode_history),
+        'true_sigma': np.array(measured_sigma_history),
+        'true_w': np.array(measured_angularVel_history),
+        'est_sigma': np.array(estimated_sigma_history),
+        'est_w': np.array(estimated_angularVel_history),
+        'attitudeError': np.array(attitudeError_history),
+        'angularVelError': np.array(angularVelError_history),
+        'control': np.array(control_history),
+    }
+
+
+def main():
+    hist_est = run_simulation(use_estimate_for_control=True)
+    hist_true = run_simulation(use_estimate_for_control=False)
+
+    # Validation: with NOISE_ENABLED=DISTURBANCES_ENABLED=False, true and estimated
+    # attitude should match up to numerical precision (limited by the predict() step's
+    # constant-w-over-dt approximation vs. the true RK4-integrated dynamics, continuously
+    # corrected back by the zero-noise vector measurement every step -- NOT literal
+    # float64 epsilon, but should be extremely tight; report what's actually achieved.
+    max_sigma_diff = np.max(np.abs(hist_est['true_sigma'] - hist_est['est_sigma']))
+    # Raw MRP-component diff is coordinate-singular at |sigma|=1 (180deg relative
+    # rotation, principal/shadow-set boundary) -- a quaternion angle comparison is
+    # immune to that sign ambiguity (angle_between_deg uses abs(q1.q2)).
+    angle_err_deg = np.array([
+        angle_between_deg(mrp_to_quat_scalarLast(t), mrp_to_quat_scalarLast(e))
+        for t, e in zip(hist_est['true_sigma'], hist_est['est_sigma'])
+    ])
+    print("\n--- MEKF integration validation (NOISE_ENABLED=%s, DISTURBANCES_ENABLED=%s) ---" %
+          (NOISE_ENABLED, DISTURBANCES_ENABLED))
+    print("max |true_sigma - est_sigma| (raw MRP components): %.3e" % max_sigma_diff)
+    print("max quaternion angle error (coordinate-independent): %.3e deg" % np.max(angle_err_deg))
+    print("mean quaternion angle error: %.3e deg" % np.mean(angle_err_deg))
+
+    if PLOT_OFFLINE:
+        plt.figure(figsize=(10, 6))
+        plt.subplot(2, 1, 1)
+        plt.plot(hist_true['time'], np.linalg.norm(hist_true['attitudeError'], axis=1), label='control on TRUTH')
+        plt.plot(hist_est['time'], np.linalg.norm(hist_est['attitudeError'], axis=1), '--', label='control on ESTIMATE')
+        plt.title("Attitude error norm ||sigma_BR|| -- control on true vs. estimated state")
+        plt.xlabel("Time (s)")
+        plt.ylabel("||sigma||")
+        plt.legend()
+        plt.grid(True)
+        plt.subplot(2, 1, 2)
+        plt.plot(hist_true['time'], np.linalg.norm(hist_true['control'], axis=1), label='control on TRUTH')
+        plt.plot(hist_est['time'], np.linalg.norm(hist_est['control'], axis=1), '--', label='control on ESTIMATE')
+        plt.title("Control torque norm -- control on true vs. estimated state")
+        plt.xlabel("Time (s)")
+        plt.ylabel("||u|| (N.m)")
+        plt.legend()
+        plt.grid(True)
+        plt.tight_layout()
+
+        plt.show()
+
+
 # __name__
 if __name__=="__main__":
     main()
