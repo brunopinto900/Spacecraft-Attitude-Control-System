@@ -442,17 +442,29 @@ a 3σ spec by 3 is the difference between a well- and badly-calibrated filter.
 Full closed-loop run with `NOISE_ENABLED=True` using the STIM300/CubeSpace-derived
 `SIGMA_GYRO`/`SIGMA_SENSOR` values above (`DISTURBANCES_ENABLED=False`, no bias/misalignment).
 
+**Architecture.** `main.py` only runs the simulation loop and writes `log_control_on_estimate.csv`
+/ `log_control_on_truth.csv`; `analyze_main_results.py` reads those logs back in and owns all
+plotting/analysis. Keeps the sim reproducible independent of whatever analysis is being iterated on.
+
+**Multi-rate loop.** Estimator/physics run at `DT_EST=0.1s`; the control law only
+recomputes `u` every `DT_CTRL=1.0s`, holding it constant (zero-order hold) in between
+— matching a real flight computer's separate ADCS/guidance cadences instead of running
+both at one rate. Motivated directly by an earlier single-rate `dt` sweep: max
+true-vs-estimated angle error dropped from 3.09° (`dt=1.0`) to 0.31° (`dt=0.1`), a real
+gyro-sampling/discretization effect, not noise.
+
 ![Attitude error and control torque, true vs estimated](mekf_noise_attitude_control_comparison.png)
 ![True physical body-to-reference alignment](mekf_trace_BR_physical_alignment.png)
 ![Attitude error vs control torque vs mission mode](mekf_error_vs_control_mode_correlation.png)
 
-Mean quaternion angle error 0.57°, max 3.24°. Control effort (`||u||`) was nearly
-identical whether the controller closed the loop on the true state or the MEKF estimate.
-Visually correlating the error plot against control torque and mission-mode transitions
-(3rd plot) shows the error spikes line up exactly with the control-torque spikes at every
-mode transition, decaying back down between transitions — consistent with `predict()`'s
-constant-angular-velocity-over-`dt` assumption lagging behind the actual control-induced
-angular acceleration until the next gyro sample catches up.
+Mean quaternion angle error 0.18°, max 1.22° (at a normal mode-transition instant, nothing
+unexplained remaining). Control effort (`||u||`) was nearly identical whether the controller
+closed the loop on the true state or the MEKF estimate. Visually correlating the error plot
+against control torque and mission-mode transitions (3rd plot) shows the error spikes line up
+exactly with the control-torque spikes at every mode transition, decaying back down between
+transitions — consistent with `predict()`'s constant-angular-velocity-over-`dt` assumption
+lagging behind the actual control-induced angular acceleration until the next gyro sample
+catches up.
 
 ## Failure Mode Summary
 
