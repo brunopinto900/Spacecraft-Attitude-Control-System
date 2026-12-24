@@ -543,6 +543,92 @@ R-inflation FDC detects and compensates for the growing mismatch automatically, 
 a filter with no adaptive mechanism silently becoming miscalibrated as the real
 noise grows. Not implemented this session.
 
+## Persistent Sensor Bias: Why Single-Sensor NIS Is Blind, and the Redundancy Fix
+
+**Single-sensor NIS cannot see a persistent (constant) misalignment at steady state.**
+Tested directly: `magnetometer_bias_test.py`'s `BIAS_ANGLE` swept from 0.5° (the
+original TRMM-quoted value) up to 20° (40x the sensor noise `sigma_mag=0.5°`) —
+steady-state NIS stayed at ~2.0 regardless (2.000, 2.000, 2.000, 2.001, 2.002). The
+first few steps DO spike hard (NIS=86, 33, 15, ... at a 20° bias) but decay back to
+~2 within ~20 steps. Reason: with one vector sensor, the attitude estimate IS
+"whatever best explains that sensor's measurement" — there is no second, independent
+source of truth inside the filter to disagree with it. A constant rotation bias is
+indistinguishable from "the body really is rotated that much," so the filter
+converges to absorb it, and the residual returns to the ordinary noise floor not
+because the bias went away but because the estimate rotated to match it. NIS catches
+the transient (before convergence) but is structurally blind to the steady state,
+because with one sensor the system is never overdetermined — there's always an
+attitude that makes the residual small.
+
+**Adding a second, independent, unbiased sensor makes the bias observable again.**
+Tested: magnetometer (biased) + sun sensor (clean, `sigma_sun=0.2°`), both corrected
+sequentially each step, same scenario. Steady-state NIS now climbs monotonically with
+the bias instead of staying flat:
+
+| Bias angle | mag NIS | sun NIS | combined |
+|---|---|---|---|
+| 0° (sanity) | 2.028 | 1.991 | 4.020 |
+| 0.5° | 2.116 | 2.019 | 4.135 |
+| 2.5° | 4.232 | 2.686 | 6.918 |
+| 5.0° | 11.098 | 4.848 | 15.946 |
+| 10.0° | 40.469 | 14.075 | 54.544 |
+| 20.0° | 173.350 | 55.550 | 228.900 |
+
+Why the *sun* sensor's own NIS rises too, even though it's never biased: with one
+sensor, the filter's state is free to chase the magnetometer's bias with no penalty.
+With two, the state has to compromise between "what the mag implies" and "what the
+sun sensor implies" — pulling the estimate toward the mag's biased reading pulls it
+*away* from where the sun sensor says it should be, so the sun sensor's own residual
+grows too. Neither sensor's residual can be driven to zero simultaneously once they
+disagree — that's the overdetermined system becoming visible as a non-vanishing
+steady-state residual on both channels, not just the bad one.
+
+**NIS-driven R-inflation (already used elsewhere in this project, e.g. the TMI test)
+would mitigate but not fix this.** Per-sensor inflation reacts to the mag channel's
+own elevated NIS by down-weighting it, shifting trust toward the sun sensor — correct
+and targeted, since each sensor's inflation gates on its own NIS. But it's reactive,
+not diagnostic: it never learns "the magnetometer is off by X°," it just
+perpetually discounts it (R stays inflated forever, since the bias never goes away),
+and the achievable correction is bounded by how much the other sensor actually
+constrains (one vector fixes 2 of 3 axes; two independent non-parallel vectors fix
+all 3, TRIAD-style, so most but not necessarily all of the error is recoverable).
+Not run this session — the predicted direction is a large reduction in diff-from-
+truth with NIS on the mag channel staying chronically elevated rather than returning
+to ~2.
+
+**The actual fix (what TRMM itself did): cross-calibration via the rotation-invariant
+dot product, not R-inflation.** The angle between any two measured vectors is
+attitude-independent: `v_B1·v_B2 = (A_BN v_N1)·(A_BN v_N2) = v_N1·v_N2` for *any*
+`A_BN`, since `A_BN` is orthogonal. So the measured dot product should always match
+the known inertial one, regardless of the spacecraft's actual orientation. If sensor
+2 carries a fixed bias rotation `R_bias`, its measurement is `v_B2 = R_bias·(A_BN
+v_N2)`, giving
+
+```
+v_B1 · v_B2 = v_N1 · (A_BNᵀ R_bias A_BN v_N2)  ≠  v_N1 · v_N2   (in general)
+```
+
+a nonzero residual `δ = arccos(v_B1·v_B2) − arccos(v_N1·v_N2)` that persists
+regardless of attitude. Averaging `δ` over many samples at different attitudes (to
+average out ordinary noise) isolates `R_bias` directly — the same invariant TRIAD/
+QUEST already use to solve for attitude from two vectors, applied here as a
+diagnostic instead. This is literally what TRMM's actual fix was: not an adaptive
+filter gain, but re-deriving and uplinking the correct TAM alignment matrix once the
+persistent bias was identified (see the TRMM reference doc, "Root cause found Nov.
+16, 2001").
+
+**This is the general principle underlying every multi-sensor FDC scheme in this
+project** (the Euclidean/Mahalanobis innovation gates, R-inflation, and this
+cross-calibration idea are all instances of it): a single sensor, taken alone, can
+never be checked against anything but its own filter-internal expectation — bias and
+truth both "work." The moment there are two or more independent measurements of the
+same underlying quantity, disagreement between them becomes detectable, and the
+response can range from soft (down-weight the outlier via inflation — effectively a
+reliability-weighted average, trusting each sensor in inverse proportion to how much
+it currently disagrees) to hard (reject it entirely via a gate) to corrective
+(solve for and remove the bias itself, as above). Redundancy, not cleverer gating
+math on one channel, is what makes persistent-bias detection possible at all.
+
 ## Failure Mode Summary
 
 All documented/modeled failure modes in one table. "Classification" is bias/variance/both per the windowed mean/std diagnostic above; "N/A" marks system-level or `R`-mismatch cases that aren't a disturbance on `v_N`/`v_B` at all, so the classification doesn't apply.
