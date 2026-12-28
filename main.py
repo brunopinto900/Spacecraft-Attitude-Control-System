@@ -132,12 +132,19 @@ def DCM2MRP(matrix):
     Returns:
         sigma : np.array, shape (3,) -- MRP vector
     """
-    zeta = np.sqrt(np.trace(matrix) + 1)
-    constant = 1 / (zeta**2 + 2 * zeta)
-    s1 = constant * (matrix[1, 2] - matrix[2, 1])
-    s2 = constant * (matrix[2, 0] - matrix[0, 2])
-    s3 = constant * (matrix[0, 1] - matrix[1, 0])
-    sigma = np.array([s1, s2, s3])
+    # Routed through dcm2quat (Shepperd's method: picks whichever of the 4
+    # denominators is largest, so it's never near-zero) instead of the direct
+    # zeta = sqrt(trace+1) formula this used to use. That formula divides by
+    # zeta, which hits EXACTLY zero at a 180deg relative rotation (trace=-1) --
+    # not a rare edge case here, since calculateError()'s beta_BR crosses 180deg
+    # whenever the controller does a large-angle slew, and it was producing
+    # RuntimeWarning: divide by zero plus real, visible control-torque spikes
+    # (confirmed: attitudeError read ~150-180deg for several steps at a time
+    # around those crossings, not just a cosmetic NaN). dcm2quat enforces
+    # q[0]>=0, so 1+q[0] in [1,2] and sigma = q_vec/(1+q[0]) never divides by
+    # zero -- the MRP's only true singularity is at 360deg, not 180deg.
+    q = dcm2quat(matrix)  # scalar-first [q0,q1,q2,q3]
+    sigma = q[1:] / (1.0 + q[0])
     # Shadow-set switch: keep the principal (short-rotation) MRP, |sigma| <= 1.
     # Without this, calculateError()'s beta_BR can exceed 1 whenever the relative
     # rotation crosses 180deg, and the control law then regulates toward the long
